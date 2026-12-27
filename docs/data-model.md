@@ -1,0 +1,126 @@
+# Data model
+
+## Questions
+
+1. Which lines leave late, and at which hours?
+2. How often does a bus leave early, or is its planned time changed?
+3. For which lines is there not enough information to answer?
+
+## Sources
+
+All services are SOAP services under `https://api.ibb.gov.tr/iett/` and need no key.
+
+| Service | Content | History |
+|---|---|---|
+| `GetIettArsivGorev_json` | Planned and actual trips of one day | Tested days go back to 2022 |
+| `GetHat_json` | Lines: code, name, tariff, length, duration | Only the current list |
+| `GetDurak_json` | Stops: name, district, position | Only the current list |
+| `DurakDetay_GYY` | Order of the stops of one line | Only the current state |
+| `GetFiloAracKonum_json` | Vehicle positions (planned; number plates are never stored) | None |
+
+The data covers IETT buses, private public buses and the metrobus. Metro, Marmaray and ferries
+are not included.
+
+## Star schema
+
+```mermaid
+erDiagram
+  dim_route_history ||--o{ fact_trip : route_key
+  dim_vehicle ||--o{ fact_trip : vehicle_key
+  dim_date ||--o{ fact_trip : service_date_key
+  dim_trip_status ||--o{ fact_trip : status_key
+  dim_route_history ||--o{ bridge_route_stop : route_key
+  dim_stop_history ||--o{ bridge_route_stop : stop_key
+```
+
+| Table | One row is |
+|---|---|
+| `fact_trip` | one planned trip |
+| `dim_route_history`, `dim_stop_history` | one version of a line or a stop (SCD2) |
+| `dim_route`, `dim_stop` (views) | a line or a stop as it is now |
+| `dim_vehicle` | one bus, by its door number |
+| `dim_date`, `dim_trip_status` | one day, one status code |
+| `bridge_route_stop` | one stop of a line and direction, in order (three sample lines) |
+
+Dimensions that a fact table uses have a row with key `-1` for "unknown", so no trip is lost in a
+join.
+
+### `fact_trip`
+
+| Column | Source field | Rule |
+|---|---|---|
+| `trip_id` | `NGOREVID` | Unique in all loaded days |
+| `service_date_key` | `NKAYITGUNU` | The day IETT books the trip on; a trip after midnight can belong to the day before |
+| `route_key` | `SHATKODU` | Version of the line that was valid on the service day |
+| `route_code` | `SHATKODU` | Kept in the fact, so a line that is in no list still has its code |
+| `vehicle_key` | `SKAPINUMARA` | `-1` if empty |
+| `status_key` | `SGOREVDURUM` | The meanings are our reading of the data |
+| `route_pattern_code`, `direction` | `SGUZERGAHKODU` | Direction is G (outbound) or D (return) |
+| `first_planned_start_at` | `DTPLANLANANBASLANGICZAMANI` | |
+| `rescheduled_start_at` | `DTDUZENLENENBASLANGICZAMANI` | |
+| `actual_start_at`, `actual_end_at` | `DTBASLAMAZAMANI`, `DTBITISZAMANI` | The date `2001-01-01` means "no information" |
+| `start_delay_seconds` | calculated | Actual start minus first plan |
+| `delay_vs_rescheduled_seconds` | calculated | Actual start minus rescheduled time |
+| `has_doubtful_start` | calculated | More than 30 minutes early or 2 hours late |
+| `has_doubtful_duration` | calculated | Zero, negative or more than 5 hours |
+
+## Reports
+
+`report_route_daily` has one row for a line and direction on one day; `report_route_hourly` also
+splits by planned hour.
+
+| Indicator | Rule |
+|---|---|
+| Late | Left more than 5 minutes after the first plan |
+| Early | Left more than 1 minute before the first plan |
+| Rescheduled | First plan and rescheduled time differ; share of all planned trips |
+| Coverage | Share of planned trips with a usable departure time |
+
+Late and early percentages are empty when coverage is below 80%. The limits for early, coverage
+and doubtful values are our own assumptions.
+
+## What we found in the data
+
+| Finding | What we do |
+|---|---|
+| The archive writes the letter Ş as S (`130S` for `130Ş`) | The right code comes from the list of lines: 5,864 trips in the first week |
+| About 8% of the trips have no usable departure time, more often in the evening | Shown as coverage, never counted as punctual |
+| The first plan and the rescheduled time can differ | Both are kept; delay is measured against the first plan |
+| Five codes (`THSS...`, 33 trips) are in no list | They keep their own code, with the name "Unknown" |
+| Status code `A` was seen once | Its meaning is not known |
+
+## History of lines and stops (SCD2)
+
+The source gives only the current list, so the history is built by comparing the downloaded lists.
+
+| In the new list | What happens |
+|---|---|
+| Same as before | Nothing |
+| Something changed | The old version is closed and a new one is opened |
+| New code | A first version is opened |
+| Code is missing | The version is closed and marked `is_deleted`; no row is removed |
+| Code came back | A new version is opened |
+
+- `route_key` is a hash of the code and `valid_from`; `valid_to` is exclusive.
+- If no version was valid on the day of a trip, the one before it is used, or else the first one.
+- When a newer list changes the version of days that are already loaded, only those days are
+  written again.
+- The first list is from 27 December 2026, and its versions start on 1900-01-01. For older trips
+  the name and length of a line are therefore an assumption.
+
+## Loading
+
+- **Before Bronze is written,** each day is checked: required fields, repeated ids, trips of other
+  days, share of real start times, and number of trips. A reloaded day may not lose more than 5%
+  of its trips; a new day may not have less than half of a typical day. If one day fails, nothing
+  is written.
+- **Before Silver and Gold are written,** each day must have exactly the trips Bronze has.
+- **`load_log`** has one row for each day and layer, with the Bronze version it was built from. A
+  day is processed when the versions differ. The row is written after the data.
+- **`report_load_status`** shows every calendar day as `Loaded`, `Not finished` or `No data`.
+
+## Open questions
+
+- Does IETT change old days afterwards? `src/collector/check_archive_changes.py` downloads a day
+  again and compares it. Seven days were unchanged after a few hours; later checks will follow.
+- How often do the lists of lines and stops change? This needs a second list.
