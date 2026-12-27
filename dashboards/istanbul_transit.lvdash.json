@@ -1,0 +1,1187 @@
+{
+  "datasets": [
+    {
+      "name": "city",
+      "displayName": "All lines",
+      "queryLines": [
+        "SELECT r.service_date,\n",
+        "       concat(d.day_of_week, ' ', left(d.day_name, 3))            AS weekday,\n",
+        "       CASE WHEN d.is_weekend THEN 'Weekend' ELSE 'Weekday' END   AS day_type,\n",
+        "       r.planned_hour,\n",
+        "       concat(r.route_code, ' · ', r.route_name)                  AS route,\n",
+        "       CASE r.direction WHEN 'G' THEN 'Outbound' WHEN 'D' THEN 'Return' ELSE 'Unknown' END AS direction,\n",
+        "       r.planned_trips, r.measured_trips, r.late_trips, r.early_trips, r.rescheduled_trips\n",
+        "FROM workspace.istanbul_transit.report_route_hourly r\n",
+        "JOIN workspace.istanbul_transit.dim_date d ON d.full_date = r.service_date\n"
+      ],
+      "columns": [
+        {
+          "displayName": "late_share",
+          "expression": "CASE WHEN SUM(`measured_trips`) >= 0.8 * SUM(`planned_trips`) THEN try_divide(SUM(`late_trips`), SUM(`measured_trips`)) END"
+        },
+        {
+          "displayName": "early_share",
+          "expression": "CASE WHEN SUM(`measured_trips`) >= 0.8 * SUM(`planned_trips`) THEN try_divide(SUM(`early_trips`), SUM(`measured_trips`)) END"
+        },
+        {
+          "displayName": "rescheduled_share",
+          "expression": "try_divide(SUM(`rescheduled_trips`), SUM(`planned_trips`))"
+        },
+        {
+          "displayName": "coverage",
+          "expression": "try_divide(SUM(`measured_trips`), SUM(`planned_trips`))"
+        }
+      ]
+    },
+    {
+      "name": "line",
+      "displayName": "One line",
+      "queryLines": [
+        "SELECT r.service_date,\n",
+        "       concat(d.day_of_week, ' ', left(d.day_name, 3))            AS weekday,\n",
+        "       CASE WHEN d.is_weekend THEN 'Weekend' ELSE 'Weekday' END   AS day_type,\n",
+        "       r.planned_hour,\n",
+        "       concat(r.route_code, ' · ', r.route_name)                  AS route,\n",
+        "       CASE r.direction WHEN 'G' THEN 'Outbound' WHEN 'D' THEN 'Return' ELSE 'Unknown' END AS direction,\n",
+        "       r.planned_trips, r.measured_trips, r.late_trips, r.early_trips, r.rescheduled_trips\n",
+        "FROM workspace.istanbul_transit.report_route_hourly r\n",
+        "JOIN workspace.istanbul_transit.dim_date d ON d.full_date = r.service_date\n"
+      ],
+      "columns": [
+        {
+          "displayName": "late_share",
+          "expression": "CASE WHEN SUM(`measured_trips`) >= 0.8 * SUM(`planned_trips`) THEN try_divide(SUM(`late_trips`), SUM(`measured_trips`)) END"
+        },
+        {
+          "displayName": "early_share",
+          "expression": "CASE WHEN SUM(`measured_trips`) >= 0.8 * SUM(`planned_trips`) THEN try_divide(SUM(`early_trips`), SUM(`measured_trips`)) END"
+        },
+        {
+          "displayName": "rescheduled_share",
+          "expression": "try_divide(SUM(`rescheduled_trips`), SUM(`planned_trips`))"
+        },
+        {
+          "displayName": "coverage",
+          "expression": "try_divide(SUM(`measured_trips`), SUM(`planned_trips`))"
+        }
+      ]
+    },
+    {
+      "name": "top",
+      "displayName": "Lines with the most late trips",
+      "queryLines": [
+        "SELECT row_number() OVER (ORDER BY sum(late_trips) DESC, route_code) AS position,\n",
+        "       concat(route_code, ' · ', route_name) AS route,\n",
+        "       sum(planned_trips)                    AS planned_trips,\n",
+        "       sum(late_trips)                       AS late_trips,\n",
+        "       CASE WHEN sum(measured_trips) >= 0.8 * sum(planned_trips)\n",
+        "            THEN try_divide(sum(late_trips), sum(measured_trips)) END AS late_share,\n",
+        "       try_divide(sum(measured_trips), sum(planned_trips))            AS coverage\n",
+        "FROM workspace.istanbul_transit.report_route_daily\n",
+        "WHERE service_date BETWEEN :dates.min AND :dates.max\n",
+        "GROUP BY route_code, route_name\n",
+        "ORDER BY position\n",
+        "LIMIT 50\n"
+      ],
+      "parameters": [
+        {
+          "displayName": "dates",
+          "keyword": "dates",
+          "dataType": "DATE",
+          "complexType": "RANGE",
+          "defaultSelection": {
+            "range": {
+              "dataType": "DATE",
+              "min": {
+                "value": "2022-01-01"
+              },
+              "max": {
+                "value": "2027-12-31"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "overview",
+      "displayName": "All lines",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## How punctual are Istanbul's buses?\n",
+                "\n",
+                "Late means the bus left more than 5 minutes after its first planned time. This is about departures from the first stop, not arrivals at your stop.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "dates",
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "service_date",
+                    "displayName": "Service date",
+                    "queryName": "main_query"
+                  },
+                  {
+                    "parameterName": "dates",
+                    "queryName": "top_query"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Service date"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "service_date",
+                      "expression": "`service_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "top_query",
+                "query": {
+                  "datasetName": "top",
+                  "parameters": [
+                    {
+                      "name": "dates",
+                      "keyword": "dates"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 8,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "k1",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(planned_trips)",
+                  "displayName": "Planned trips",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Planned trips"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "sum(planned_trips)",
+                      "expression": "SUM(`planned_trips`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "k2",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(late_share)",
+                  "displayName": "Late",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "measure(late_share)",
+                      "expression": "MEASURE(`late_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "k3",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(early_share)",
+                  "displayName": "Early",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Early"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "measure(early_share)",
+                      "expression": "MEASURE(`early_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "k4",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(rescheduled_share)",
+                  "displayName": "Rescheduled",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Rescheduled"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "measure(rescheduled_share)",
+                      "expression": "MEASURE(`rescheduled_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "k5",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(coverage)",
+                  "displayName": "Usable departures",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Usable departures"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "measure(coverage)",
+                      "expression": "MEASURE(`coverage`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 10,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "byday",
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "service_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Service date"
+                },
+                "y": {
+                  "fieldName": "measure(late_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Late departures"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late departures by day"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "service_date",
+                      "expression": "`service_date`"
+                    },
+                    {
+                      "name": "measure(late_share)",
+                      "expression": "MEASURE(`late_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "byhour",
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "planned_hour",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Planned hour"
+                },
+                "y": {
+                  "fieldName": "measure(late_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Late departures"
+                },
+                "color": {
+                  "fieldName": "day_type",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "",
+                  "legend": {
+                    "position": "top"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late departures by planned hour",
+                "showDescription": true,
+                "description": "At night many departure times are missing."
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "planned_hour",
+                      "expression": "`planned_hour`"
+                    },
+                    {
+                      "name": "measure(late_share)",
+                      "expression": "MEASURE(`late_share`)"
+                    },
+                    {
+                      "name": "day_type",
+                      "expression": "`day_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "byweekday",
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "weekday",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Weekday"
+                },
+                "y": {
+                  "fieldName": "measure(late_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Late departures"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late departures by weekday"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "weekday",
+                      "expression": "`weekday`"
+                    },
+                    {
+                      "name": "measure(late_share)",
+                      "expression": "MEASURE(`late_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 8,
+            "y": 11,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "routes",
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "position",
+                    "displayName": "#",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "route",
+                    "displayName": "Line"
+                  },
+                  {
+                    "fieldName": "planned_trips",
+                    "displayName": "Planned trips",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "late_trips",
+                    "displayName": "Late trips",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "late_share",
+                    "displayName": "Late",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "coverage",
+                    "displayName": "Usable departures",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "The 50 lines with the most late trips",
+                "showDescription": true,
+                "description": "Late is empty when fewer than 80% of the departures are usable."
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "top",
+                  "fields": [
+                    {
+                      "name": "position",
+                      "expression": "`position`"
+                    },
+                    {
+                      "name": "route",
+                      "expression": "`route`"
+                    },
+                    {
+                      "name": "planned_trips",
+                      "expression": "`planned_trips`"
+                    },
+                    {
+                      "name": "late_trips",
+                      "expression": "`late_trips`"
+                    },
+                    {
+                      "name": "late_share",
+                      "expression": "`late_share`"
+                    },
+                    {
+                      "name": "coverage",
+                      "expression": "`coverage`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 17,
+            "width": 12,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "source",
+            "multilineTextboxSpec": {
+              "lines": [
+                "Data: Istanbul Metropolitan Municipality (IBB) Open Data Portal and IETT, IBB Open Data Licence. Independent project, not connected to IBB or IETT.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 25,
+            "width": 12,
+            "height": 2
+          }
+        }
+      ],
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "one_line",
+      "displayName": "One line",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "title2",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## One line\n",
+                "\n",
+                "Choose a line to see its own days and hours.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "route",
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "route",
+                    "displayName": "Line",
+                    "queryName": "main_query"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Line"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "500T · TUZLA ŞİFA MAHALLESİ - 4. LEVENT METRO"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "route",
+                      "expression": "`route`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 4,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "dates2",
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "service_date",
+                    "displayName": "Service date",
+                    "queryName": "main_query"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Service date"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "service_date",
+                      "expression": "`service_date`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 8,
+            "y": 0,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "r1",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(planned_trips)",
+                  "displayName": "Planned trips",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Planned trips"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "sum(planned_trips)",
+                      "expression": "SUM(`planned_trips`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "r2",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(late_share)",
+                  "displayName": "Late",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "measure(late_share)",
+                      "expression": "MEASURE(`late_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "r3",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(coverage)",
+                  "displayName": "Usable departures",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Usable departures"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "measure(coverage)",
+                      "expression": "MEASURE(`coverage`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "r_day",
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "service_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Service date"
+                },
+                "y": {
+                  "fieldName": "measure(late_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Late departures"
+                },
+                "color": {
+                  "fieldName": "direction",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "",
+                  "legend": {
+                    "position": "top"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late departures by day"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "service_date",
+                      "expression": "`service_date`"
+                    },
+                    {
+                      "name": "measure(late_share)",
+                      "expression": "MEASURE(`late_share`)"
+                    },
+                    {
+                      "name": "direction",
+                      "expression": "`direction`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "r_hour",
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "planned_hour",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Planned hour"
+                },
+                "y": {
+                  "fieldName": "measure(late_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Late departures"
+                },
+                "color": {
+                  "fieldName": "direction",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "",
+                  "legend": {
+                    "position": "top"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Late departures by planned hour"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "planned_hour",
+                      "expression": "`planned_hour`"
+                    },
+                    {
+                      "name": "measure(late_share)",
+                      "expression": "MEASURE(`late_share`)"
+                    },
+                    {
+                      "name": "direction",
+                      "expression": "`direction`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ],
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}

@@ -9,13 +9,14 @@ bus operator, into a tested star schema on Databricks and into reports a passeng
 
 | Part | State |
 |---|---|
-| Trip archive: Bronze, Silver, Gold | Working, one week loaded (19-25 December 2026, 358,531 trips) |
+| Trip archive: Bronze, Silver, Gold | Working, 25 days loaded (1-25 December 2026, 1,293,760 trips) |
 | History of lines and stops (SCD2) | Working |
 | Safe, incremental daily loads | Working, started by hand |
 | Full history since 2022 | Planned |
+| Dashboard in Databricks | Draft, not published |
 | Live vehicle positions, public dashboard and map | Planned; a collector exists but is not running |
 
-## What the first week shows
+## What one week shows
 
 | Day | Planned trips | Usable departures | Late |
 |---|---:|---:|---:|
@@ -48,6 +49,7 @@ for general conclusions.
 |---|---|
 | `notebooks/` | Databricks notebooks: common functions, Bronze, Silver, Gold |
 | `jobs/` | Definition of the Databricks job (its schedule is paused) |
+| `dashboards/` | Databricks dashboard: all lines, and one line in detail (draft) |
 | `src/collector/` | Download scripts, plain Python without extra packages |
 | `tests/` | Unit tests of the scripts |
 | `docs/` | [Data model](docs/data-model.md) and [architecture](docs/architecture.md) |
