@@ -9,6 +9,7 @@
 # MAGIC | `fact_trip` | one planned trip |
 # MAGIC | `dim_route_history` | one version of one bus line (SCD2) |
 # MAGIC | `dim_route` (view) | one bus line as it is now |
+# MAGIC | `dim_route_change` | one line that ended before our first list, and what came after it |
 # MAGIC | `dim_vehicle` | one bus |
 # MAGIC | `dim_date` | one calendar day |
 # MAGIC | `dim_trip_status` | one status code |
@@ -241,6 +242,48 @@ save(dim_trip_status, "dim_trip_status")
 # COMMAND ----------
 
 # MAGIC %md
+# MAGIC ### Lines that ended before our first list
+# MAGIC
+# MAGIC Our first list of lines is from 27 December 2026, so SCD2 cannot know a line that ended before
+# MAGIC it. This small table is written by hand. It holds the change of August 2026, when long lines to
+# MAGIC Kadıköy were withdrawn or replaced by lines to the metro.
+# MAGIC
+# MAGIC - Codes, routes and replacements: news reports of 1 August 2026
+# MAGIC   ([NTV](https://www.ntv.com.tr/turkiye/galeri-istanbulda-milyonlari-etkileyecek-karar-cikti-kadikoyde-13-iett-hattinin-son-duragi-degisti-bazi-hatlar-kaldirildi-1735515)).
+# MAGIC   We have not read the announcement of IETT itself.
+# MAGIC - `ended_on`, the first day without the line: 3 August is the announced day. For `18` and `18M`
+# MAGIC   it is 8 August, taken from the trips.
+# MAGIC - "Replaced" does not mean "the same route": the new lines go to the metro, not to Kadıköy.
+
+# COMMAND ----------
+
+dim_route_change = spark.createDataFrame(
+    [
+        ("14", "YENİDOĞAN / ÜMRANİYE - KADIKÖY", "2026-08-03", None),
+        ("14AK", "ALEMDAĞ - ZİVERBEY / KADIKÖY", "2026-08-03", None),
+        ("14ÇK", "ŞAHİNBEY - KADIKÖY", "2026-08-03", None),
+        ("16", "PENDİK - KADIKÖY", "2026-08-03", None),
+        ("16S", "SABİHA GÖKÇEN H.L. - UZUNÇAYIR / HAREM", "2026-08-03", None),
+        ("9K", "ATATÜRK MAH. / TAŞDELEN - KADIKÖY", "2026-08-03", None),
+        ("10B", "BOSTANCI - KADIKÖY", "2026-08-03", None),
+        ("10G", "ÜMRANİYE / ESATPAŞA - KADIKÖY", "2026-08-03", None),
+        ("19ES", "ESENŞEHİR - KADIKÖY", "2026-08-03", None),
+        ("18A", "SULTANBEYLİ - ACIBADEM METRO / HAREM", "2026-08-03", None),
+        ("18Ü", "SULTANBEYLİ - ÜSKÜDAR", "2026-08-03", None),
+        ("18V", "VEYSEL KARANİ / SAMANDIRA - KADIKÖY", "2026-08-03", "SM15"),
+        ("18F", "VEYSEL KARANİ / FATİH MAH. - KADIKÖY", "2026-08-03", "SM15"),
+        ("18E", "YENİDOĞAN / SAMANDIRA - KADIKÖY", "2026-08-03", "SM16"),
+        ("18Y", "YENİDOĞAN / SAMANDIRA - ÜSKÜDAR", "2026-08-03", "SM17"),
+        ("18", "SULTANBEYLİ - UZUNÇAYIR / ÜSKÜDAR", "2026-08-08", "SM18"),
+        ("18M", "SULTANBEYLİ MİMARSİNAN - HAREM", "2026-08-08", "SM19"),
+    ],
+    "route_code STRING, route_name STRING, ended_on STRING, replaced_by STRING",
+).withColumn("ended_on", F.to_date("ended_on"))
+save(dim_route_change, "dim_route_change")
+
+# COMMAND ----------
+
+# MAGIC %md
 # MAGIC ## 2. Stops of each route
 
 # COMMAND ----------
@@ -410,6 +453,8 @@ if read_fact_state() != history_state():
 # MAGIC
 # MAGIC Late and early percentages are `NULL` ("no information") when coverage is below 80%. A route
 # MAGIC without records must never look punctual. The counts are always shown.
+# MAGIC `route_note` says what happened to a line that ended before our first list, for example
+# MAGIC "Replaced by SM15 on 2026-08-03"; it is empty for all other lines.
 # MAGIC The 1 minute and 80% limits are our own assumption. So is the meaning of code `I`: IETT does not
 # MAGIC explain it, but 99% of these trips have no departure time.
 
@@ -458,13 +503,19 @@ def create_report(name, group_columns):
     spark.sql(f"""
     CREATE OR REPLACE VIEW {GOLD}.{name} AS
     WITH trip AS (
-        SELECT d.full_date AS service_date, r.route_name,          -- the name on that day
+        SELECT d.full_date AS service_date,
+               coalesce(c.route_name, r.route_name) AS route_name,  -- the name on that day
+               CASE WHEN c.replaced_by IS NOT NULL
+                    THEN concat('Replaced by ', c.replaced_by, ' on ', c.ended_on)
+                    WHEN c.route_code IS NOT NULL
+                    THEN concat('Withdrawn on ', c.ended_on) END AS route_note,
                to_date(f.first_planned_start_at) AS planned_date,   -- after midnight: the next day
                f.*,
                f.start_delay_seconds IS NOT NULL AND NOT f.has_doubtful_start AS is_measured
         FROM {GOLD}.fact_trip f
         JOIN {GOLD}.dim_date  d ON d.date_key  = f.service_date_key
         JOIN {GOLD}.dim_route_history r ON r.route_key = f.route_key
+        LEFT JOIN {GOLD}.dim_route_change c ON c.route_code = f.route_code AND f.route_key = -1
     )
     SELECT {group_columns}, {MEASURES}
     FROM trip
@@ -472,10 +523,10 @@ def create_report(name, group_columns):
     """)
 
 
-create_report("report_route_daily", "service_date, route_code, route_name, direction")
+create_report("report_route_daily", "service_date, route_code, route_name, route_note, direction")
 create_report(
     "report_route_hourly",
-    "service_date, route_code, route_name, direction, planned_date, planned_hour",
+    "service_date, route_code, route_name, route_note, direction, planned_date, planned_hour",
 )
 
 # COMMAND ----------
@@ -540,6 +591,17 @@ for table, key, fact_key in [
     if days:
         orphans = new_trips.join(dim, new_trips[fact_key] == dim[key], "left_anti").count()
         assert orphans == 0, f"{table}: {orphans} trips have no match"
+
+# The hand-written table must fit the data: one row per code, and no trip after the end.
+changes = spark.table(f"{GOLD}.dim_route_change")
+assert changes.count() == changes.select("route_code").distinct().count(), "dim_route_change: repeated code"
+known_codes = spark.table(f"{GOLD}.dim_route_history").select(F.col("route_code").alias("replaced_by"))
+assert changes.where("replaced_by IS NOT NULL").join(known_codes, "replaced_by", "left_anti").count() == 0, \
+    "dim_route_change: a new code is not in dim_route_history"
+trips_after_end = fact.join(F.broadcast(changes), "route_code").where(
+    "service_date_key >= CAST(date_format(ended_on, 'yyyyMMdd') AS INT)"
+).count()
+assert trips_after_end == 0, f"dim_route_change: {trips_after_end} trips after the end of their line"
 
 if days:
     not_exact = with_route_version(

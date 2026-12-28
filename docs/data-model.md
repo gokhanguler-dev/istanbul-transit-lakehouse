@@ -38,6 +38,7 @@ erDiagram
 | `fact_trip` | one planned trip |
 | `dim_route_history`, `dim_stop_history` | one version of a line or a stop (SCD2) |
 | `dim_route`, `dim_stop` (views) | a line or a stop as it is now |
+| `dim_route_change` | one line that ended before our first list, and its replacement if there is one |
 | `dim_vehicle` | one bus, by its door number |
 | `dim_date`, `dim_trip_status` | one day, one status code |
 | `bridge_route_stop` | one stop of a line and direction, in order (three sample lines) |
@@ -91,7 +92,7 @@ peak. From 1 January to 25 December 2026 it was 4.3% of the planned trips.
 | The archive writes the letter Ş as S (`130S` for `130Ş`) | The right code comes from the list of lines: 296,803 trips in the 359 loaded days |
 | About 8% of the trips have no usable departure time, more often in the evening | Shown as coverage, never counted as punctual |
 | The first plan and the rescheduled time can differ | Both are kept; delay is measured against the first plan |
-| 43 codes (174,732 trips, 1.0%) are in no list. For 11 of them, such as `14`, `18Ü` and `16S`, the last trips are on 2 August 2026; they are 59% of these trips | They keep their own code, with the name "Unknown" |
+| 43 codes (174,732 trips, 1.0%) are in no list. 17 of them (126,354 trips) ended in the change of August 2026: 11 lines were withdrawn and 6 were replaced by `SM15`-`SM19` | They keep their own code. The 17 get their name and a note from `dim_route_change`, which is written by hand from news reports; the others have the name "Unknown" |
 | Status code `A` is rare (559 trips) | Its meaning is not known |
 
 ## History of lines and stops (SCD2)
