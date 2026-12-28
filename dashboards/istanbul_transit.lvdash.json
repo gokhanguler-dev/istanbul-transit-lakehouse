@@ -10,7 +10,7 @@
         "       r.planned_hour,\n",
         "       concat(r.route_code, ' · ', r.route_name)                  AS route,\n",
         "       CASE r.direction WHEN 'G' THEN 'Outbound' WHEN 'D' THEN 'Return' ELSE 'Unknown' END AS direction,\n",
-        "       r.planned_trips, r.measured_trips, r.late_trips, r.early_trips, r.rescheduled_trips\n",
+        "       r.planned_trips, r.measured_trips, r.late_trips, r.early_trips, r.rescheduled_trips, r.cancelled_trips\n",
         "FROM workspace.istanbul_transit.report_route_hourly r\n",
         "JOIN workspace.istanbul_transit.dim_date d ON d.full_date = r.service_date\n"
       ],
@@ -26,6 +26,10 @@
         {
           "displayName": "rescheduled_share",
           "expression": "try_divide(SUM(`rescheduled_trips`), SUM(`planned_trips`))"
+        },
+        {
+          "displayName": "cancelled_share",
+          "expression": "try_divide(SUM(`cancelled_trips`), SUM(`planned_trips`))"
         },
         {
           "displayName": "coverage",
@@ -43,7 +47,7 @@
         "       r.planned_hour,\n",
         "       concat(r.route_code, ' · ', r.route_name)                  AS route,\n",
         "       CASE r.direction WHEN 'G' THEN 'Outbound' WHEN 'D' THEN 'Return' ELSE 'Unknown' END AS direction,\n",
-        "       r.planned_trips, r.measured_trips, r.late_trips, r.early_trips, r.rescheduled_trips\n",
+        "       r.planned_trips, r.measured_trips, r.late_trips, r.early_trips, r.rescheduled_trips, r.cancelled_trips\n",
         "FROM workspace.istanbul_transit.report_route_hourly r\n",
         "JOIN workspace.istanbul_transit.dim_date d ON d.full_date = r.service_date\n"
       ],
@@ -59,6 +63,10 @@
         {
           "displayName": "rescheduled_share",
           "expression": "try_divide(SUM(`rescheduled_trips`), SUM(`planned_trips`))"
+        },
+        {
+          "displayName": "cancelled_share",
+          "expression": "try_divide(SUM(`cancelled_trips`), SUM(`planned_trips`))"
         },
         {
           "displayName": "coverage",
@@ -102,6 +110,41 @@
           }
         }
       ]
+    },
+    {
+      "name": "cancelled",
+      "displayName": "Lines with the most cancelled trips",
+      "queryLines": [
+        "SELECT row_number() OVER (ORDER BY sum(cancelled_trips) DESC, route_code) AS position,\n",
+        "       concat(route_code, ' · ', route_name) AS route,\n",
+        "       sum(planned_trips)                    AS planned_trips,\n",
+        "       sum(cancelled_trips)                  AS cancelled_trips,\n",
+        "       try_divide(sum(cancelled_trips), sum(planned_trips))           AS cancelled_share\n",
+        "FROM workspace.istanbul_transit.report_route_daily\n",
+        "WHERE service_date BETWEEN :dates.min AND :dates.max\n",
+        "GROUP BY route_code, route_name\n",
+        "ORDER BY position\n",
+        "LIMIT 50\n"
+      ],
+      "parameters": [
+        {
+          "displayName": "dates",
+          "keyword": "dates",
+          "dataType": "DATE",
+          "complexType": "RANGE",
+          "defaultSelection": {
+            "range": {
+              "dataType": "DATE",
+              "min": {
+                "value": "2022-01-01"
+              },
+              "max": {
+                "value": "2027-12-31"
+              }
+            }
+          }
+        }
+      ]
     }
   ],
   "pages": [
@@ -117,7 +160,7 @@
               "lines": [
                 "## How punctual are Istanbul's buses?\n",
                 "\n",
-                "Late means the bus left more than 5 minutes after its first planned time. This is about departures from the first stop, not arrivals at your stop.\n"
+                "Late means the bus left more than 5 minutes after its first planned time. This is about departures from the first stop, not arrivals at your stop. Cancelled means status code I in the data; IETT does not explain this code, so it is our reading.\n"
               ]
             }
           },
@@ -144,6 +187,10 @@
                   {
                     "parameterName": "dates",
                     "queryName": "top_query"
+                  },
+                  {
+                    "parameterName": "dates",
+                    "queryName": "cancelled_query"
                   }
                 ]
               },
@@ -170,6 +217,19 @@
                 "name": "top_query",
                 "query": {
                   "datasetName": "top",
+                  "parameters": [
+                    {
+                      "name": "dates",
+                      "keyword": "dates"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "cancelled_query",
+                "query": {
+                  "datasetName": "cancelled",
                   "parameters": [
                     {
                       "name": "dates",
@@ -232,7 +292,7 @@
           "position": {
             "x": 0,
             "y": 2,
-            "width": 4,
+            "width": 2,
             "height": 3
           }
         },
@@ -277,7 +337,7 @@
             ]
           },
           "position": {
-            "x": 4,
+            "x": 2,
             "y": 2,
             "width": 2,
             "height": 3
@@ -316,6 +376,53 @@
                     {
                       "name": "measure(early_share)",
                       "expression": "MEASURE(`early_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "k6",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(cancelled_share)",
+                  "displayName": "Cancelled",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cancelled"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "measure(cancelled_share)",
+                      "expression": "MEASURE(`cancelled_share`)"
                     }
                   ],
                   "disaggregated": false
@@ -747,6 +854,233 @@
         },
         {
           "widget": {
+            "name": "cancelled_day",
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "service_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Service date"
+                },
+                "y": {
+                  "fieldName": "measure(cancelled_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Cancelled trips"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cancelled trips by day"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "service_date",
+                      "expression": "`service_date`"
+                    },
+                    {
+                      "name": "measure(cancelled_share)",
+                      "expression": "MEASURE(`cancelled_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 25,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "cancelled_hour",
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "planned_hour",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Planned hour"
+                },
+                "y": {
+                  "fieldName": "measure(cancelled_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  },
+                  "displayName": "Cancelled trips"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cancelled trips by planned hour"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "city",
+                  "fields": [
+                    {
+                      "name": "planned_hour",
+                      "expression": "`planned_hour`"
+                    },
+                    {
+                      "name": "measure(cancelled_share)",
+                      "expression": "MEASURE(`cancelled_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 6,
+            "y": 25,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "cancelled_routes",
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "position",
+                    "displayName": "#",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "route",
+                    "displayName": "Line"
+                  },
+                  {
+                    "fieldName": "planned_trips",
+                    "displayName": "Planned trips",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "cancelled_trips",
+                    "displayName": "Cancelled trips",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "none",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "cancelled_share",
+                    "displayName": "Cancelled",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "The 50 lines with the most cancelled trips"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "cancelled",
+                  "fields": [
+                    {
+                      "name": "position",
+                      "expression": "`position`"
+                    },
+                    {
+                      "name": "route",
+                      "expression": "`route`"
+                    },
+                    {
+                      "name": "planned_trips",
+                      "expression": "`planned_trips`"
+                    },
+                    {
+                      "name": "cancelled_trips",
+                      "expression": "`cancelled_trips`"
+                    },
+                    {
+                      "name": "cancelled_share",
+                      "expression": "`cancelled_share`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 0,
+            "y": 31,
+            "width": 12,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
             "name": "source",
             "multilineTextboxSpec": {
               "lines": [
@@ -756,7 +1090,7 @@
           },
           "position": {
             "x": 0,
-            "y": 25,
+            "y": 39,
             "width": 12,
             "height": 2
           }
@@ -929,7 +1263,7 @@
           "position": {
             "x": 0,
             "y": 2,
-            "width": 4,
+            "width": 3,
             "height": 3
           }
         },
@@ -974,9 +1308,56 @@
             ]
           },
           "position": {
-            "x": 4,
+            "x": 3,
             "y": 2,
-            "width": 4,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "r4",
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "measure(cancelled_share)",
+                  "displayName": "Cancelled",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cancelled"
+              }
+            },
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "line",
+                  "fields": [
+                    {
+                      "name": "measure(cancelled_share)",
+                      "expression": "MEASURE(`cancelled_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ]
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
             "height": 3
           }
         },
@@ -1021,9 +1402,9 @@
             ]
           },
           "position": {
-            "x": 8,
+            "x": 9,
             "y": 2,
-            "width": 4,
+            "width": 3,
             "height": 3
           }
         },

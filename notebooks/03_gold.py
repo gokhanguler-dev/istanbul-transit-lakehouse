@@ -405,11 +405,13 @@ if read_fact_state() != history_state():
 # MAGIC | Late | left more than 5 minutes after the first plan |
 # MAGIC | Early | left more than 1 minute before the first plan |
 # MAGIC | Rescheduled | the first plan and the rescheduled time are different; share of all planned trips |
+# MAGIC | Cancelled | status code `I`; share of all planned trips |
 # MAGIC | Coverage | share of planned trips with a usable departure time |
 # MAGIC
 # MAGIC Late and early percentages are `NULL` ("no information") when coverage is below 80%. A route
 # MAGIC without records must never look punctual. The counts are always shown.
-# MAGIC The 1 minute and 80% limits are our own assumption.
+# MAGIC The 1 minute and 80% limits are our own assumption. So is the meaning of code `I`: IETT does not
+# MAGIC explain it, but 99% of these trips have no departure time.
 
 # COMMAND ----------
 
@@ -424,6 +426,7 @@ def percent_if_covered(condition):
 COVERED = "count_if(is_measured) >= 0.8 * count(*)"
 LATE = "is_measured AND start_delay_seconds > 300"
 EARLY = "is_measured AND start_delay_seconds < -60"
+CANCELLED = "status_key = 2"        # code I in dim_trip_status
 
 MEASURES = f"""
        count(*)                                          AS planned_trips,
@@ -439,6 +442,8 @@ MEASURES = f"""
        {percent_if_covered(EARLY)}                       AS early_percent,
        count_if(is_rescheduled)                          AS rescheduled_trips,
        {percent("is_rescheduled", "count(*)")}           AS rescheduled_percent,
+       count_if({CANCELLED})                             AS cancelled_trips,
+       {percent(CANCELLED, "count(*)")}                  AS cancelled_percent,
 
        round(min(start_delay_seconds)    FILTER (WHERE is_measured) / 60, 1) AS min_delay_minutes,
        round(median(start_delay_seconds) FILTER (WHERE is_measured) / 60, 1) AS median_delay_minutes,
@@ -557,7 +562,7 @@ if is_test_week_loaded(plan):
     # Both reports must give the test week totals calculated from the raw files, outside Databricks.
     expected = {
         "planned_trips": 358531, "measured_trips": 329819, "late_trips": 34297,
-        "early_trips": 13098, "rescheduled_trips": 43005,
+        "early_trips": 13098, "rescheduled_trips": 43005, "cancelled_trips": 14099,
     }
     for view in ["report_route_daily", "report_route_hourly"]:
         report = spark.table(f"{GOLD}.{view}").where("service_date BETWEEN '2026-12-19' AND '2026-12-25'")

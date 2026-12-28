@@ -74,10 +74,15 @@ splits by planned hour.
 | Late | Left more than 5 minutes after the first plan |
 | Early | Left more than 1 minute before the first plan |
 | Rescheduled | First plan and rescheduled time differ; share of all planned trips |
+| Cancelled | Status code `I`; share of all planned trips |
 | Coverage | Share of planned trips with a usable departure time |
 
 Late and early percentages are empty when coverage is below 80%. The limits for early, coverage
 and doubtful values are our own assumptions.
+
+The meaning of code `I` is an assumption too, because IETT does not explain the codes. What speaks
+for "cancelled": 99% of these trips have no departure time, and the share is highest in the evening
+peak. In 1-25 December 2026 it was 4.1% of the planned trips.
 
 ## What we found in the data
 
