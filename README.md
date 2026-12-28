@@ -9,33 +9,36 @@ bus operator, into a tested star schema on Databricks and into reports a passeng
 
 | Part | State |
 |---|---|
-| Trip archive: Bronze, Silver, Gold | Working, 86 days loaded (1 October - 25 December 2026, 4,410,503 trips) |
+| Trip archive: Bronze, Silver, Gold | Working, 116 days loaded (1 September - 25 December 2026, 5,932,334 trips) |
 | History of lines and stops (SCD2) | Working |
 | Safe, incremental daily loads | Working, started by hand |
 | Full history since 2022 | Planned |
 | Dashboard in Databricks | Draft, not published |
 | Live vehicle positions, public dashboard and map | Planned; a collector exists but is not running |
 
-## What three months show
+## What four months show
 
 | Month | Planned trips | Usable departures | Late | Early | Cancelled |
 |---|---:|---:|---:|---:|---:|
+| September | 1,521,831 | 91.7% | 8.3% | 3.9% | 4.1% |
 | October | 1,590,347 | 91.3% | 9.7% | 4.0% | 4.4% |
 | November | 1,526,396 | 91.5% | 10.4% | 3.8% | 3.9% |
 | 1-25 December | 1,293,760 | 91.6% | 10.7% | 3.9% | 4.1% |
-| **All 86 days** | **4,410,503** | **91.5%** | **10.2%** | **3.9%** | **4.1%** |
+| **All 116 days** | **5,932,334** | **91.5%** | **9.8%** | **3.9%** | **4.1%** |
 
-- **The evening is the hardest time.** Between 19:00 and 19:59, 23.1% of the departures were late.
-  In the morning the highest value was 17.7%, between 09:00 and 09:59.
-- **Tuesday was the least punctual day** (13.3% late), Sunday the most punctual (5.5%).
+- **The evening is the hardest time.** Between 19:00 and 19:59, 21.3% of the departures were late.
+  In the morning the highest value was 17.2%, between 09:00 and 09:59.
+- **Tuesday was the least punctual day** (12.2% late), Sunday the most punctual (5.3%).
 - **One day stands out.** On 14 October 13.9% of the planned trips were cancelled, more than three times
   the average. Only 79.9% of its departures are usable, so by our own rule we give no late
   percentage for that day.
+- **Accidents showed no visible effect, rain perhaps does.** We compared the trips with
+  accidents and with rainfall. Read [what we tested](docs/findings.md), also where we found nothing.
 
 "Late" means the bus left its first stop more than 5 minutes after its first planned time; "early"
 means more than 1 minute before it. Both are shares of the usable departures. "Cancelled" is a share
 of all planned trips and is our reading of a status code that IETT does not explain. The exact rules
-are in the [data model](docs/data-model.md#reports). Three months of one autumn say nothing yet
+are in the [data model](docs/data-model.md#reports). Four months of one year say nothing yet
 about seasons or years.
 
 ## Points of interest
@@ -50,7 +53,7 @@ about seasons or years.
 - **Honest gaps.** When fewer than 80% of departures are usable, the report says "no information"
   instead of showing a route as punctual.
 - **Independent test numbers.** The totals of the first week were calculated from the raw files
-  outside Databricks and are compared with the tables when that week is loaded. For all 86 days,
+  outside Databricks and are compared with the tables when that week is loaded. For all 116 days,
   the numbers of trips and cancellations were also compared with the raw files once.
 
 ## Repository
@@ -62,7 +65,7 @@ about seasons or years.
 | `dashboards/` | Databricks dashboard: all lines, and one line in detail (draft) |
 | `src/collector/` | Download scripts, plain Python without extra packages |
 | `tests/` | Unit tests of the scripts |
-| `docs/` | [Data model](docs/data-model.md) and [architecture](docs/architecture.md) |
+| `docs/` | [Data model](docs/data-model.md), [architecture](docs/architecture.md) and [what we tested](docs/findings.md) |
 
 Raw data is not part of the repository.
 
