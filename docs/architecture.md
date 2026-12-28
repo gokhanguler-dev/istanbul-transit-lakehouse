@@ -26,7 +26,7 @@ Downloading and uploading to the landing volume are still manual steps outside t
 
 ## Planned
 
-1. History since 2022, month by month. Estimate: about 6 GB in all tables.
+1. Older history, 2022-2025, in steps. Estimate for the whole history: about 6 GB in all tables.
 2. Live positions of about 7,000 vehicles. The service gives no history, so positions must be
    collected; one request per minute gives up to 10 million rows a day.
 3. A public dashboard and a live map.

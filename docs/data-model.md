@@ -82,17 +82,17 @@ and doubtful values are our own assumptions.
 
 The meaning of code `I` is an assumption too, because IETT does not explain the codes. What speaks
 for "cancelled": 99% of these trips have no departure time, and the share is highest in the evening
-peak. From 1 September to 25 December 2026 it was 4.1% of the planned trips.
+peak. From 1 January to 25 December 2026 it was 4.3% of the planned trips.
 
 ## What we found in the data
 
 | Finding | What we do |
 |---|---|
-| The archive writes the letter Ş as S (`130S` for `130Ş`) | The right code comes from the list of lines: 96,670 trips in the 116 loaded days |
+| The archive writes the letter Ş as S (`130S` for `130Ş`) | The right code comes from the list of lines: 296,803 trips in the 359 loaded days |
 | About 8% of the trips have no usable departure time, more often in the evening | Shown as coverage, never counted as punctual |
 | The first plan and the rescheduled time can differ | Both are kept; delay is measured against the first plan |
-| 14 codes (5,717 trips; most of them `122M`, `ES3`, `76B` and `ES2`) are in no list | They keep their own code, with the name "Unknown" |
-| Status code `A` is rare (177 trips) | Its meaning is not known |
+| 43 codes (174,732 trips, 1.0%) are in no list. For 11 of them, such as `14`, `18Ü` and `16S`, the last trips are on 2 August 2026; they are 59% of these trips | They keep their own code, with the name "Unknown" |
+| Status code `A` is rare (559 trips) | Its meaning is not known |
 
 ## History of lines and stops (SCD2)
 

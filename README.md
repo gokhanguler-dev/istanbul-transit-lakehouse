@@ -9,37 +9,48 @@ bus operator, into a tested star schema on Databricks and into reports a passeng
 
 | Part | State |
 |---|---|
-| Trip archive: Bronze, Silver, Gold | Working, 116 days loaded (1 September - 25 December 2026, 5,932,334 trips) |
+| Trip archive: Bronze, Silver, Gold | Working, 359 days loaded (1 January - 25 December 2026, 18,221,273 trips) |
 | History of lines and stops (SCD2) | Working |
 | Safe, incremental daily loads | Working, started by hand |
-| Full history since 2022 | Planned |
+| Older history, 2022-2025 | Planned |
 | Dashboard in Databricks | Draft, not published |
 | Live vehicle positions, public dashboard and map | Planned; a collector exists but is not running |
 
-## What four months show
+## What 2026 shows
 
 | Month | Planned trips | Usable departures | Late | Early | Cancelled |
 |---|---:|---:|---:|---:|---:|
+| January | 1,593,559 | 91.2% | 8.0% | 4.1% | 5.0% |
+| February | 1,445,992 | 91.1% | 10.3% | 4.1% | 4.4% |
+| March | 1,570,020 | 91.7% | 8.7% | 4.4% | 4.1% |
+| April | 1,551,739 | 91.9% | 8.7% | 4.3% | 4.0% |
+| May | 1,536,229 | 91.2% | 8.2% | 4.1% | 4.8% |
+| June | 1,557,130 | 91.1% | 6.6% | 4.3% | 4.5% |
+| July | 1,524,092 | 92.0% | 4.2% | 4.8% | 4.0% |
+| August | 1,510,178 | 91.8% | 3.8% | 4.5% | 4.0% |
 | September | 1,521,831 | 91.7% | 8.3% | 3.9% | 4.1% |
 | October | 1,590,347 | 91.3% | 9.7% | 4.0% | 4.4% |
 | November | 1,526,396 | 91.5% | 10.4% | 3.8% | 3.9% |
 | 1-25 December | 1,293,760 | 91.6% | 10.7% | 3.9% | 4.1% |
-| **All 116 days** | **5,932,334** | **91.5%** | **9.8%** | **3.9%** | **4.1%** |
+| **All 359 days** | **18,221,273** | **91.5%** | **8.1%** | **4.2%** | **4.3%** |
 
-- **The evening is the hardest time.** Between 19:00 and 19:59, 21.3% of the departures were late.
-  In the morning the highest value was 17.2%, between 09:00 and 09:59.
-- **Tuesday was the least punctual day** (12.2% late), Sunday the most punctual (5.3%).
-- **One day stands out.** On 14 October 13.9% of the planned trips were cancelled, more than three times
-  the average. Only 79.9% of its departures are usable, so by our own rule we give no late
-  percentage for that day.
-- **Accidents showed no visible effect, rain perhaps does.** We compared the trips with
+- **Summer is far more punctual.** In August 3.8% of the departures were late, in December 10.7%.
+  Fewer cars during the school holidays may explain it, but we have not tested that.
+- **The evening is the hardest time.** Between 19:00 and 19:59, 17.9% of the departures were late.
+  In the morning the highest value was 11.1%, between 09:00 and 09:59.
+- **Sunday was the most punctual day** (5.0% late). Tuesday and Wednesday were the least punctual
+  (both 9.1%).
+- **Three days stand out.** On 19 January 15.9% of the planned trips were cancelled, on 14 October
+  13.9% and on 1 May 13.5%; the average is 4.3%. Fewer than 80% of the departures of these days are
+  usable, so by our own rule we give no late percentage for them.
+- **Accidents showed no visible effect, rain perhaps does.** We compared a part of the trips with
   accidents and with rainfall. Read [what we tested](docs/findings.md), also where we found nothing.
 
 "Late" means the bus left its first stop more than 5 minutes after its first planned time; "early"
 means more than 1 minute before it. Both are shares of the usable departures. "Cancelled" is a share
 of all planned trips and is our reading of a status code that IETT does not explain. The exact rules
-are in the [data model](docs/data-model.md#reports). Four months of one year say nothing yet
-about seasons or years.
+are in the [data model](docs/data-model.md#reports). One year cannot show whether the summer pattern
+returns every year.
 
 ## Points of interest
 
@@ -53,7 +64,7 @@ about seasons or years.
 - **Honest gaps.** When fewer than 80% of departures are usable, the report says "no information"
   instead of showing a route as punctual.
 - **Independent test numbers.** The totals of the first week were calculated from the raw files
-  outside Databricks and are compared with the tables when that week is loaded. For all 116 days,
+  outside Databricks and are compared with the tables when that week is loaded. For all 359 days,
   the numbers of trips and cancellations were also compared with the raw files once.
 
 ## Repository
