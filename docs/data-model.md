@@ -135,4 +135,6 @@ The source gives only the current list, so the history is built by comparing the
 
 - Does IETT change old days afterwards? `src/collector/check_archive_changes.py` downloads a day
   again and compares it. Seven days were unchanged after a few hours; later checks will follow.
-- How often do the lists of lines and stops change? This needs a second list.
+- How often do the lists of lines and stops change? Between the first two lists (27 and 28 December
+  2026), 49 of 781 lines had a new planned duration, 22 of them also a new length. Of about 15,000
+  stops, three left the list, one was new and five changed. More lists will show if this is typical.
