@@ -101,6 +101,10 @@ The source gives only the current list, so the history is built by comparing the
 | Code is missing | The version is closed and marked `is_deleted`; no row is removed |
 | Code came back | A new version is opened |
 
+- `load_log` remembers the content of every list that was used, so only new lists are compared.
+- If a list arrives late, or a day gets a corrected list, the history first goes back to the day
+  before it; then all lists from that day on are compared again. The order in which the lists
+  arrive does not change the result.
 - `route_key` is a hash of the code and `valid_from`; `valid_to` is exclusive.
 - If no version was valid on the day of a trip, the one before it is used, or else the first one.
 - When a newer list changes the version of days that are already loaded, only those days are
@@ -116,8 +120,11 @@ The source gives only the current list, so the history is built by comparing the
   is written.
 - **Before Silver and Gold are written,** each day must have exactly the trips Bronze has.
 - **`load_log`** has one row for each day and layer, with the Bronze version it was built from. A
-  day is processed when the versions differ. The row is written after the data.
-- **`report_load_status`** shows every calendar day as `Loaded`, `Not finished` or `No data`.
+  day is processed when its version differs from the layer below. The version is emptied before a
+  day is written, in that layer and in the layers above it, and filled in after the last check. So
+  a run that stops halfway or fails a check is always repeated.
+- **`report_load_status`** shows every calendar day until yesterday as `Loaded`, `Not finished` or
+  `No data`.
 
 ## Open questions
 

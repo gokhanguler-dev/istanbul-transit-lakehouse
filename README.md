@@ -36,8 +36,10 @@ for general conclusions.
 - **Checks before writing.** A day that looks incomplete is rejected and nothing is written, so a
   bad download cannot replace good data.
 - **Incremental and repeatable.** A load log records which days each layer has finished. Running
-  the job again changes nothing; a run that stopped halfway is repeated.
-- **SCD2.** Every trip points to the version of the line that was valid on that day.
+  the job again changes nothing. A run that stopped halfway or failed a check is repeated; this
+  was tested by stopping each layer on purpose.
+- **SCD2.** Every trip points to the version of the line that was valid on that day. Late and
+  corrected lists give the same history as lists that arrive in order.
 - **Honest gaps.** When fewer than 80% of departures are usable, the report says "no information"
   instead of showing a route as punctual.
 - **Independent test numbers.** The totals of the first week were calculated from the raw files
@@ -47,7 +49,7 @@ for general conclusions.
 
 | Folder | Content |
 |---|---|
-| `notebooks/` | Databricks notebooks: common functions, Bronze, Silver, Gold |
+| `notebooks/` | Databricks notebooks: common functions, Bronze, Silver, Gold, example questions |
 | `jobs/` | Definition of the Databricks job (its schedule is paused) |
 | `dashboards/` | Databricks dashboard: all lines, and one line in detail (draft) |
 | `src/collector/` | Download scripts, plain Python without extra packages |
@@ -65,7 +67,7 @@ python3 -m unittest discover -s tests
 python3 src/collector/trip_archive.py 2026-12-19 2026-12-25
 ```
 
-1. Import the four notebooks into one workspace folder. They use the schema
+1. Import the notebooks into one workspace folder. They use the schema
    `workspace.istanbul_transit`; change it in `00_common.py` and in the `%sql` cells if needed.
 2. Run `00_common` once. It creates the schema and the volume `landing`.
 3. Upload the content of `data/raw/trip_archive`, `line`, `stop` and `line_stop` to folders with

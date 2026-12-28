@@ -106,6 +106,8 @@ REQUIRED = [
     "NGOREVID", "SHATKODU", "SGUZERGAHKODU", "SGOREVDURUM",
     "DTPLANLANANBASLANGICZAMANI", "DTDUZENLENENBASLANGICZAMANI",
 ]
+# '/Date(milliseconds)/' from 2010 or later; 2001-01-01 means "no information"
+REAL_START = r"try_cast(regexp_extract(DTBASLAMAZAMANI, '(-?[0-9]+)', 1) AS BIGINT) >= 1262304000000"
 
 
 def check_new_days(new_trips, days):
@@ -118,7 +120,7 @@ def check_new_days(new_trips, days):
             F.countDistinct("NGOREVID").alias("unique_trips"),
             F.expr(f"count_if({incomplete})").alias("incomplete"),
             F.expr("count_if(NOT NKAYITGUNU <=> int(date_format(service_date, 'yyyyMMdd')))").alias("wrong_day"),
-            F.count("DTBASLAMAZAMANI").alias("with_start"),
+            F.expr(f"count_if({REAL_START})").alias("with_start"),
         ).collect()
     }
     before, on_other_days = {}, 0
@@ -180,6 +182,7 @@ if days:
         .withColumn("ingested_at", F.current_timestamp())
     )
     trips_per_day = check_new_days(new_trips, days)
+    start_load("bronze", days)
 
     writer = new_trips.write.mode("overwrite")
     if table_exists:
@@ -188,6 +191,14 @@ if days:
     writer.saveAsTable(TRIPS)
     spark.sql(f"ALTER TABLE {TRIPS} CLUSTER BY (service_date)")
 
+    # The new days were checked before they were written. Now count what is in the table.
+    in_table = {
+        str(r.service_date): r["count"]
+        for r in spark.table(TRIPS).where(F.col("service_date").isin([date.fromisoformat(d) for d in days]))
+        .groupBy("service_date").count().collect()
+    }
+    assert in_table == trips_per_day, f"written {in_table}, expected {trips_per_day}"
+
     version = datetime.now(timezone.utc).isoformat()
     write_log("bronze", {datetime.fromisoformat(d).date(): (n, version) for d, n in trips_per_day.items()})
 
@@ -195,7 +206,7 @@ missing = missing_days()
 if missing:
     print("WARNING: days without data:", [str(day) for day in missing])
 else:
-    print("No missing day between the first and the last loaded day")
+    print("No missing day from the first loaded day until yesterday")
 
 display(spark.table(LOAD_LOG).where("layer = 'bronze'").orderBy(F.col("service_date").desc()).limit(31))
 
@@ -248,15 +259,6 @@ expected = {
 for table, rows in expected.items():
     found = spark.table(f"{SCHEMA}.{table}").where("snapshot_date = '2026-12-27'").count()
     assert found == rows, f"{table}: expected {rows}, found {found}"
-
-# The new days were already checked before they were written. Now count what is in the table.
-if days:
-    found = {
-        str(r.service_date): r["count"]
-        for r in spark.table(TRIPS).where(F.col("service_date").isin([date.fromisoformat(d) for d in days]))
-        .groupBy("service_date").count().collect()
-    }
-    assert found == trips_per_day, f"written {found}, expected {trips_per_day}"
 
 expected_trips = dict(zip(TEST_WEEK, [45160, 39212, 54869, 54821, 54507, 55001, 54961]))
 in_log = read_log("bronze")

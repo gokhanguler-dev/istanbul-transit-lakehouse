@@ -11,21 +11,29 @@
 # MAGIC |---|---|
 # MAGIC | `service_date`, `layer` | one row for each day in `bronze`, `silver` and `gold` |
 # MAGIC | `trips` | trips written for that day |
-# MAGIC | `version` | the Bronze load this layer was built from |
+# MAGIC | `version` | the Bronze load this layer was built from; empty while the day is not finished |
 # MAGIC
-# MAGIC A layer is up to date for a day when its `version` is the same as in Bronze. A row is written
-# MAGIC only **after** the data, so a run that stops halfway is simply repeated the next time.
+# MAGIC A layer is up to date for a day when its `version` is the same as in the layer below.
+# MAGIC
+# MAGIC 1. `start_load` empties the version of the days, in this layer and in the layers above it.
+# MAGIC 2. The data is written and checked.
+# MAGIC 3. `write_log` fills in the version.
+# MAGIC
+# MAGIC So a run that stops halfway, or fails a check, is always repeated the next time.
+# MAGIC The table also remembers which lists of lines and stops the history (SCD2) has used.
 
 # COMMAND ----------
 
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
+from zoneinfo import ZoneInfo
 
 from pyspark.sql import Window, functions as F
 
 SCHEMA = "workspace.istanbul_transit"
 LANDING = "/Volumes/workspace/istanbul_transit/landing"
 LOAD_LOG = f"{SCHEMA}.load_log"
+LAYERS = ["bronze", "silver", "gold"]
 
 # All times in Silver and Gold are Istanbul local time.
 spark.conf.set("spark.sql.session.timeZone", "Europe/Istanbul")
@@ -41,13 +49,25 @@ spark.sql(f"""
 # COMMAND ----------
 
 def read_log(layer):
-    """{day: (trips, version)} for one layer."""
-    rows = spark.table(LOAD_LOG).where(F.col("layer") == layer).collect()
+    """{day: (trips, version)} for the finished days of one layer."""
+    rows = spark.table(LOAD_LOG).where((F.col("layer") == layer) & F.col("version").isNotNull()).collect()
     return {r.service_date: (r.trips, r.version) for r in rows}
 
 
+def start_load(layer, days):
+    """Mark days as not finished, in this layer and in every layer above it."""
+    if not days:
+        return
+    layers = ", ".join(f"'{name}'" for name in LAYERS[LAYERS.index(layer):])
+    day_list = ", ".join(f"DATE'{day}'" for day in days)
+    spark.sql(f"""
+        UPDATE {LOAD_LOG} SET version = NULL, logged_at = current_timestamp()
+        WHERE layer IN ({layers}) AND service_date IN ({day_list}) AND version IS NOT NULL
+    """)
+
+
 def write_log(layer, plan):
-    """Mark days as finished in one layer."""
+    """Mark days as finished in one layer. Call this after the last check."""
     if not plan:
         return
     rows = [(day, layer, trips, version) for day, (trips, version) in plan.items()]
@@ -66,20 +86,26 @@ def write_log(layer, plan):
 
 
 def missing_days():
-    """Days between the first and the last loaded day that are not in Bronze."""
+    """Days from the first loaded day until yesterday that are not in Bronze."""
     days = sorted(read_log("bronze"))
     if not days:
         return []
-    every_day = {days[0] + timedelta(days=n) for n in range((days[-1] - days[0]).days + 1)}
+    yesterday = datetime.now(ZoneInfo("Europe/Istanbul")).date() - timedelta(days=1)
+    every_day = {days[0] + timedelta(days=n) for n in range((yesterday - days[0]).days + 1)}
     return sorted(every_day - set(days))
 
 # COMMAND ----------
 
 def plan_load(layer, target, full_reload=False):
-    """Days whose version in this layer is not the version in Bronze."""
-    bronze = read_log("bronze")
+    """Days whose version in this layer is not the version in the layer below."""
+    below = LAYERS[LAYERS.index(layer) - 1]
+    source, bronze = read_log(below), read_log("bronze")
+    waiting = [str(day) for day in sorted(bronze) if source.get(day) != bronze[day]]
+    if waiting:
+        print(f"WARNING: not finished in {below}, so not loaded here:", waiting)
+        source = {day: value for day, value in source.items() if value == bronze.get(day)}
     done = {} if full_reload or not spark.catalog.tableExists(target) else read_log(layer)
-    plan = {day: bronze[day] for day in sorted(bronze) if done.get(day, (0, None))[1] != bronze[day][1]}
+    plan = {day: source[day] for day in sorted(source) if done.get(day, (0, None))[1] != source[day][1]}
     print("Days to load:", [str(day) for day in plan] or "nothing")
     return plan
 

@@ -23,7 +23,8 @@
 BRONZE = f"{SCHEMA}.bronze"
 SILVER = f"{SCHEMA}.silver"
 
-FULL_RELOAD = False     # True: build the trips again from all days, after a change in the code
+FULL_RELOAD = False     # True: build the trips again from all days, after a change in the code.
+                        # Gold then builds all days again too.
 
 
 def save(df, table):
@@ -162,8 +163,8 @@ trips = (
     .withColumn("loaded_at", F.current_timestamp())
 )
 check_before_write(trips, plan)
+start_load("silver", days)
 replace_days(trips, f"{SILVER}_trip", "service_date", days, FULL_RELOAD)
-write_log("silver", plan)
 
 # COMMAND ----------
 
@@ -242,6 +243,8 @@ unmatched = (
     .count()
 )
 assert unmatched == 0, f"{unmatched} route stops have no stop record"
+
+write_log("silver", plan)     # only now the days count as finished
 print("All checks passed")
 
 # COMMAND ----------

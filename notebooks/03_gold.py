@@ -66,8 +66,10 @@ def with_unknown(df, key, **values):
 # MAGIC ### Lines and stops: SCD2
 # MAGIC
 # MAGIC The source gives only today's list, so we build the history ourselves by comparing the lists.
-# MAGIC Every list that is not older than the last known change is compared, oldest first. A list
-# MAGIC that was already used changes nothing, so running again is safe.
+# MAGIC `load_log` remembers the content of every list that was used. Only new lists are compared.
+# MAGIC
+# MAGIC If a list arrives late, or a day gets a second, corrected list, the history first goes **back
+# MAGIC to the day before that list**. Then all lists from that day on are compared again, oldest first.
 # MAGIC
 # MAGIC | In the new list | What happens |
 # MAGIC |---|---|
@@ -85,18 +87,56 @@ def with_unknown(df, key, **values):
 FIRST_DAY = "1900-01-01"
 
 
+def go_back_to(target, key, day):
+    """Undo every change that was made on this day or later."""
+    spark.sql(f"DELETE FROM {target} WHERE valid_from >= DATE'{day}' AND {key} <> -1")
+    spark.sql(f"""
+        UPDATE {target}
+        SET valid_to = NULL, is_current = true, is_deleted = false, loaded_at = current_timestamp()
+        WHERE valid_to >= DATE'{day}'
+    """)
+
+
+def check_history(target, key, code):
+    """Versions of one code never overlap, and only the last one can be open."""
+    history = spark.table(target)
+    assert history.count() == history.select(key).distinct().count(), f"{target}: repeated key"
+    in_time = Window.partitionBy(code).orderBy("valid_from")
+    wrong = history.withColumn("next_from", F.lead("valid_from").over(in_time)).where("""
+        valid_to <= valid_from OR is_current <> (valid_to IS NULL) OR (is_current AND is_deleted)
+        OR (next_from IS NOT NULL AND (valid_to IS NULL OR valid_to > next_from))
+    """).count()
+    assert wrong == 0, f"{target}: {wrong} versions with wrong dates"
+
+
 def update_history(table, key, code, attributes, snapshots, unknown):
     """Bring an SCD2 table up to date with all lists in `snapshots`."""
     target = f"{GOLD}.{table}"
     columns = ", ".join([code, *attributes])
     lists = {r.snapshot_date: r for r in snapshots.groupBy("snapshot_date").agg(
-        F.count("*").alias("rows"), F.countDistinct(code).alias("codes")).collect()}
-    for day, r in lists.items():
+        F.count("*").alias("rows"),
+        F.countDistinct(code).alias("codes"),
+        F.expr(f"string(bit_xor(xxhash64(to_json(struct({columns})))))").alias("content"),
+    ).collect()}
+    exists = spark.catalog.tableExists(target)
+    used = read_log(table) if exists else {}
+    new = [day for day in sorted(lists) if used.get(day, (0, None))[1] != lists[day].content]
+    if not new:
+        print(f"{table}: no new list")
+        return
+
+    # All checks come before the first change.
+    to_compare = [day for day in sorted(lists) if day >= new[0]]
+    for day in to_compare:
+        r = lists[day]
         if r.rows != r.codes:
             raise ValueError(f"{table}: list of {day} has a repeated or empty {code}")
+        before = [lists[d].rows for d in sorted(lists) if d < day]
+        if before and r.rows < 0.9 * before[-1]:
+            raise ValueError(f"{table}: list of {day} has {r.rows} rows, the one before it {before[-1]}")
     snapshots.createOrReplaceTempView("snapshots")
 
-    if not spark.catalog.tableExists(target):
+    if not exists or new[0] == min(lists):       # nothing older is left: start with the first list
         first = snapshots.where(F.col("snapshot_date") == min(lists)).select(
             F.xxhash64(code, F.to_date(F.lit(FIRST_DAY))).alias(key),
             code, *attributes,
@@ -106,13 +146,12 @@ def update_history(table, key, code, attributes, snapshots, unknown):
             F.lit(False).alias("is_deleted"),
         )
         save(with_unknown(first, key, valid_from=FIRST_DAY, is_current=True, is_deleted=False, **unknown), table)
+        to_compare = [day for day in sorted(lists) if day > min(lists)]
+    else:
+        go_back_to(target, key, new[0])
 
-    last_change = spark.sql(f"SELECT max(greatest(valid_from, valid_to)) FROM {target}").first()[0]
     is_changed = "NOT (" + " AND ".join(f"t.{c} <=> s.{c}" for c in attributes) + ")"
-    for day in sorted(d for d in lists if d >= last_change):
-        open_versions = spark.table(target).where(f"is_current AND {key} <> -1").count()
-        if lists[day].rows < 0.9 * open_versions:
-            raise ValueError(f"{table}: list of {day} has {lists[day].rows} rows, expected about {open_versions}")
+    for day in to_compare:
         # A changed code needs two actions: close the old version and insert the new one. So it is
         # in the source twice; the second copy has no match_code and always goes to INSERT.
         spark.sql(f"""
@@ -145,6 +184,9 @@ def update_history(table, key, code, attributes, snapshots, unknown):
         """).first()
         print(f"{table}, list of {day}: {r.opened} versions opened, {r.closed} closed, "
               f"{r.left_the_list} of them left the list")
+
+    check_history(target, key, code)
+    write_log(table, {day: (lists[day].rows, lists[day].content) for day in lists if day >= new[0]})
 
 
 update_history(
@@ -267,8 +309,9 @@ def with_route_version(df):
 
 
 def history_state():
-    """Time of the last change in the history of the lines."""
-    return str(spark.table(f"{GOLD}.dim_route_history").agg(F.max("loaded_at")).first()[0])
+    """A fingerprint of all versions of the lines: it changes only when a version changes."""
+    return str(spark.table(f"{GOLD}.dim_route_history")
+               .agg(F.expr("bit_xor(xxhash64(route_key, valid_from, valid_to))")).first()[0])
 
 
 def read_fact_state():
@@ -300,9 +343,9 @@ silver_trip = spark.table(f"{SILVER}_trip").withColumn(
 )
 plan = plan_load("gold", f"{GOLD}.fact_trip", FULL_RELOAD)
 if not FULL_RELOAD and spark.catalog.tableExists(f"{GOLD}.fact_trip"):
-    in_bronze = read_log("bronze")
-    old_versions = [day for day in days_with_old_versions() if day not in plan]
-    plan.update({day: in_bronze[day] for day in old_versions})
+    in_silver = read_log("silver")
+    old_versions = [day for day in days_with_old_versions() if day not in plan and day in in_silver]
+    plan.update({day: in_silver[day] for day in old_versions})
     print("Days to load again for a new line version:", [str(day) for day in old_versions] or "nothing")
 days = [int(day.strftime("%Y%m%d")) for day in plan]
 
@@ -344,10 +387,10 @@ if plan:
     """)
 
 check_before_write(fact_trip, {int(day.strftime("%Y%m%d")): value for day, value in plan.items()}, "service_date_key")
+start_load("gold", list(plan))
 replace_days(fact_trip, f"{GOLD}.fact_trip", "service_date_key", days, FULL_RELOAD)
 if read_fact_state() != history_state():
     spark.sql(f"ALTER TABLE {GOLD}.fact_trip SET TBLPROPERTIES ('transit.route_history_state' = '{history_state()}')")
-write_log("gold", plan)
 
 # COMMAND ----------
 
@@ -440,7 +483,10 @@ create_report(
 spark.sql(f"""
 CREATE OR REPLACE VIEW {GOLD}.report_load_status AS
 WITH calendar AS (
-    SELECT explode(sequence(min(service_date), max(service_date))) AS service_date FROM {LOAD_LOG}
+    SELECT explode(sequence(min(service_date), greatest(max(service_date), date_sub(
+               to_date(convert_timezone('Europe/Istanbul', current_timestamp()::timestamp_ntz)), 1))
+           )) AS service_date                                  -- until yesterday
+    FROM {LOAD_LOG} WHERE layer = 'bronze'
 ),
 layers AS (
     SELECT service_date,
@@ -454,13 +500,13 @@ layers AS (
     GROUP BY service_date
 )
 SELECT c.service_date, bronze_trips, silver_trips, gold_trips,
-       CASE WHEN bronze_version IS NULL THEN 'No data'
+       CASE WHEN bronze_trips IS NULL THEN 'No data'
             WHEN bronze_version = silver_version AND bronze_version = gold_version THEN 'Loaded'
             ELSE 'Not finished' END AS status
 FROM calendar c
 LEFT JOIN layers l ON l.service_date = c.service_date
 """)
-display(spark.table(f"{GOLD}.report_load_status").orderBy("service_date"))
+display(spark.table(f"{GOLD}.report_load_status").orderBy(F.col("service_date").desc()).limit(31))
 
 # COMMAND ----------
 
@@ -489,19 +535,6 @@ for table, key, fact_key in [
     if days:
         orphans = new_trips.join(dim, new_trips[fact_key] == dim[key], "left_anti").count()
         assert orphans == 0, f"{table}: {orphans} trips have no match"
-
-# History: versions of one code never overlap, and only the last one can be open.
-for table, key, code in [
-    ("dim_route_history", "route_key", "route_code"), ("dim_stop_history", "stop_key", "stop_code"),
-]:
-    in_time = Window.partitionBy(code).orderBy("valid_from")
-    history = spark.table(f"{GOLD}.{table}")
-    assert history.count() == history.select(key).distinct().count(), f"{table}: repeated key"
-    wrong = history.withColumn("next_from", F.lead("valid_from").over(in_time)).where("""
-        valid_to <= valid_from OR is_current <> (valid_to IS NULL) OR (is_current AND is_deleted)
-        OR (next_from IS NOT NULL AND (valid_to IS NULL OR valid_to > next_from))
-    """).count()
-    assert wrong == 0, f"{table}: {wrong} versions with wrong dates"
 
 if days:
     not_exact = with_route_version(
@@ -539,58 +572,6 @@ if is_test_week_loaded(plan):
         .first()
     )
     assert (row["planned_trips"], row["measured_trips"], row["late_trips"]) == (71, 69, 34)
+
+write_log("gold", plan)     # only now the days count as finished
 print("All checks passed")
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## 6. The week at a glance
-
-# COMMAND ----------
-
-# MAGIC %sql
-# MAGIC SELECT r.service_date, d.day_name,
-# MAGIC        sum(planned_trips)                                            AS planned_trips,
-# MAGIC        round(100 * sum(measured_trips) / sum(planned_trips), 1)      AS coverage_percent,
-# MAGIC        round(100 * sum(late_trips) / sum(measured_trips), 1)         AS late_percent,
-# MAGIC        round(100 * sum(early_trips) / sum(measured_trips), 1)        AS early_percent,
-# MAGIC        round(100 * sum(rescheduled_trips) / sum(planned_trips), 1)   AS rescheduled_percent
-# MAGIC FROM workspace.istanbul_transit.report_route_daily r
-# MAGIC JOIN workspace.istanbul_transit.dim_date d ON d.full_date = r.service_date
-# MAGIC GROUP BY r.service_date, d.day_name
-# MAGIC ORDER BY r.service_date
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## 7. One passenger question
-# MAGIC
-# MAGIC "I take the 500T in the evening. Is it always late, or was it only that Friday?"
-
-# COMMAND ----------
-
-# MAGIC %sql
-# MAGIC SELECT service_date, direction,
-# MAGIC        sum(planned_trips) AS planned_trips, sum(measured_trips) AS measured_trips,
-# MAGIC        sum(late_trips) AS late_trips, sum(early_trips) AS early_trips,
-# MAGIC        sum(rescheduled_trips) AS rescheduled_trips
-# MAGIC FROM workspace.istanbul_transit.report_route_hourly
-# MAGIC WHERE route_code = '500T' AND planned_hour IN (18, 19)
-# MAGIC GROUP BY service_date, direction
-# MAGIC ORDER BY direction, service_date
-
-# COMMAND ----------
-
-# MAGIC %md
-# MAGIC ## 8. Where we must say "no information"
-
-# COMMAND ----------
-
-# MAGIC %sql
-# MAGIC SELECT route_code, route_name, direction, count(*) AS days_without_information,
-# MAGIC        sum(planned_trips) AS planned_trips, sum(measured_trips) AS measured_trips
-# MAGIC FROM workspace.istanbul_transit.report_route_daily
-# MAGIC WHERE NOT has_enough_data
-# MAGIC GROUP BY route_code, route_name, direction
-# MAGIC ORDER BY planned_trips DESC
-# MAGIC LIMIT 20
