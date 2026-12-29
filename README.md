@@ -11,7 +11,7 @@ bus operator, into a tested star schema on Databricks and into reports a passeng
 |---|---|
 | Trip archive: Bronze, Silver, Gold | Working, 359 days loaded (1 January - 25 December 2026, 18,221,273 trips) |
 | History of lines and stops (SCD2) | Working |
-| Safe, incremental daily loads | Working, started by hand |
+| Safe, incremental daily loads | Working, started by hand with one command |
 | Older history, 2022-2025 | Planned |
 | Dashboard in Databricks | Draft, not published |
 | Live vehicle positions, public dashboard and map | Planned; a collector exists but is not running |
@@ -74,6 +74,7 @@ returns every year.
 | `notebooks/` | Databricks notebooks: common functions, Bronze, Silver, Gold, example questions |
 | `jobs/` | Definition of the Databricks job (its schedule is paused) |
 | `dashboards/` | Databricks dashboard: all lines, and one line in detail (draft) |
+| `src/sync.py` | One command: download, upload, run the job |
 | `src/collector/` | Download scripts, plain Python without extra packages |
 | `tests/` | Unit tests of the scripts |
 | `docs/` | [Data model](docs/data-model.md), [architecture](docs/architecture.md) and [what we tested](docs/findings.md) |
@@ -99,6 +100,18 @@ python3 src/collector/line_stop_lists.py
    [data model](docs/data-model.md#sources).
 4. Run `01_bronze`, `02_silver` and `03_gold` in this order, or create the job from `jobs/` after
    replacing `NOTEBOOK_FOLDER`.
+
+After that, one command brings everything up to date. It needs the
+[Databricks CLI](https://docs.databricks.com/dev-tools/cli/), signed in, and the job from `jobs/`:
+
+```bash
+python3 src/sync.py --dry-run
+python3 src/sync.py
+```
+
+It downloads the missing days of the last month and the lists of today, uploads new files, and runs
+the job if there is something new. Older days are loaded with `trip_archive.py`; the next sync
+uploads them. The lists should be downloaded every day, because the source keeps no old copies.
 
 The fixed test numbers belong to the week and the lists above. With other data, remove them from
 the check cells.
