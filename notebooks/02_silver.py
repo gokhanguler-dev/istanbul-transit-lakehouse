@@ -13,7 +13,7 @@
 # MAGIC | `silver_stop_snapshot` | one stop in one downloaded list |
 # MAGIC | `silver_stop` | one stop, as last seen |
 # MAGIC | `silver_route_stop` | one stop of a route and direction, in order (three sample lines) |
-# MAGIC | `silver_pattern_stop` | one stop of a route pattern, in order |
+# MAGIC | `silver_pattern_stop` | one stop of a route pattern in one GTFS version, in order |
 
 # COMMAND ----------
 
@@ -207,7 +207,10 @@ save(route_stops, "route_stop")
 # MAGIC ## 4. Stops of each route pattern
 # MAGIC
 # MAGIC GTFS repeats the stops for every trip. All trips of a pattern have the same stops, so one copy
-# MAGIC is enough: 6.2 million rows become 129,072. If a new version breaks this rule, nothing is written.
+# MAGIC is enough: 6.2 million rows become 129,072. If a new version breaks this rule, it is not written.
+# MAGIC
+# MAGIC Every GTFS version stays in the table, each with its `snapshot_date`. Gold uses the newest version
+# MAGIC that has the pattern, so a pattern that is gone from the newest files does not lose its stops.
 # MAGIC
 # MAGIC Three things are fixed here:
 # MAGIC
@@ -236,15 +239,15 @@ def gtfs(name, day):
     return spark.table(f"{BRONZE}_gtfs_{name}").where(F.col("snapshot_date") == day)
 
 
-gtfs_day = spark.table(f"{BRONZE}_gtfs_stop_time").agg(F.max("snapshot_date")).first()[0]
 PATTERN_STOPS = f"{SILVER}_pattern_stop"
-if (
-    not FULL_RELOAD
-    and spark.catalog.tableExists(PATTERN_STOPS)
-    and spark.table(PATTERN_STOPS).where(F.col("snapshot_date") == gtfs_day).limit(1).count()
-):
-    print("pattern_stop: no new GTFS version")
-else:
+
+
+def versions_in(table):
+    return {r.snapshot_date for r in spark.table(table).select("snapshot_date").distinct().collect()}
+
+
+def load_pattern_stops(gtfs_day):
+    """Add one GTFS version; the versions that are already in the table are not touched."""
     pattern_of_trip = (
         gtfs("trip", gtfs_day)
         .join(gtfs("route", gtfs_day).where("route_id IS NOT NULL AND route_code IS NOT NULL"), "route_id")
@@ -266,11 +269,23 @@ else:
     )
     wrong = pattern_stops.where("trips_with_stop <> trips OR stop_code IS NULL").count()
     if wrong:
-        raise ValueError(f"NOTHING WAS WRITTEN. {wrong} pattern stops are not the same in all trips or have no code")
-    save(
-        pattern_stops.select("route_pattern_code", "stop_sequence", "stop_code", "snapshot_date"),
-        "pattern_stop",
+        raise ValueError(f"{gtfs_day} WAS NOT WRITTEN. {wrong} pattern stops are not the same in all trips or have no code")
+    writer = (
+        pattern_stops.select("route_pattern_code", "stop_sequence", "stop_code", "snapshot_date")
+        .withColumn("loaded_at", F.current_timestamp())
+        .write.mode("overwrite")
     )
+    if spark.catalog.tableExists(PATTERN_STOPS):
+        writer = writer.option("replaceWhere", f"snapshot_date = DATE'{gtfs_day}'")
+    writer.saveAsTable(PATTERN_STOPS)
+    print("pattern_stop", gtfs_day, "written")
+
+
+gtfs_days = versions_in(f"{BRONZE}_gtfs_stop_time")
+have = versions_in(PATTERN_STOPS) if spark.catalog.tableExists(PATTERN_STOPS) and not FULL_RELOAD else set()
+for gtfs_day in sorted(gtfs_days - have):
+    load_pattern_stops(gtfs_day)
+print("pattern_stop:", len(gtfs_days - have), "new GTFS versions,", len(gtfs_days), "in total")
 
 # COMMAND ----------
 
@@ -320,11 +335,12 @@ assert unmatched == 0, f"{unmatched} route stops have no stop record"
 columns = ["route_pattern_code", "stop_sequence", "stop_code"]
 main_pattern = F.concat_ws("_", F.translate("route_code", "Ş", "S"), "direction", F.lit("D0"))
 from_service = spark.table(f"{SILVER}_route_stop").withColumn("route_pattern_code", main_pattern).select(columns)
-different = from_service.join(spark.table(PATTERN_STOPS), columns, "left_anti").count()
+different = from_service.join(newest_pattern_stops(), columns, "left_anti").count()
 print("Stops of the sample lines that are different in GTFS:", different)
 
-if gtfs_day == date(2026, 3, 17):       # counted in the raw files, outside Databricks
-    table = spark.table(PATTERN_STOPS)
+first_version = date(2026, 3, 17)       # counted in the raw files, outside Databricks
+if first_version in gtfs_days:
+    table = spark.table(PATTERN_STOPS).where(F.col("snapshot_date") == first_version)
     found = (table.select("route_pattern_code").distinct().count(), table.count())
     assert found == (2876, 129072), f"pattern stops: found {found}"
 

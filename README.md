@@ -54,17 +54,20 @@ returns every year.
 
 ## Points of interest
 
-- **Checks before writing.** A day that looks incomplete is rejected and nothing is written, so a
-  bad download cannot replace good data.
+- **Checks before writing.** A day that looks incomplete is held back and the other days are loaded,
+  so a bad download cannot replace good data.
+- **Changes at the source.** Every day is downloaded again a few times in the following month. If
+  IETT changed it, the day is loaded again in all layers.
 - **Incremental and repeatable.** A load log records which days each layer has finished. Running
   the job again changes nothing. A run that stopped halfway or failed a check is repeated; this
-  was tested by stopping each layer on purpose.
+  was tested by stopping each layer on purpose. The reports show only finished days.
 - **SCD2.** Every trip points to the version of the line that was valid on that day. Late and
   corrected lists give the same history as lists that arrive in order.
 - **Honest gaps.** When fewer than 80% of departures are usable, the report says "no information"
   instead of showing a route as punctual.
 - **Independent test numbers.** The totals of the first week were calculated from the raw files
-  outside Databricks and are compared with the tables when that week is loaded. For all 359 days,
+  outside Databricks and are compared with the tables when those same files are loaded. IETT has
+  changed six trips of that week since then; the check is skipped for changed files. For the first 359 days,
   the numbers of trips and cancellations were also compared with the raw files once.
 
 ## Repository

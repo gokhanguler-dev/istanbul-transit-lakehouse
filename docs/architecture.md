@@ -6,6 +6,7 @@
 
 | Part | Task | Why |
 |---|---|---|
+| `src/sync.py` | One command: download, compare older days with the source again, upload, run the job | Started by hand |
 | Download scripts | Fetch the trip archive day by day, check it and store it unchanged | Raw files make every later step repeatable |
 | Landing volume | Keeps the raw files in Databricks | Bronze can be rebuilt at any time |
 | Bronze | Loads files into tables without changing values | One place to compare with the source |
@@ -13,7 +14,7 @@
 | Gold | Star schema with SCD2 and report views | Simple questions, simple queries |
 | Databricks job | Runs Bronze, Silver and Gold in order; stops at the first error | Started by hand, the schedule is paused |
 
-Downloading and uploading to the landing volume are still manual steps outside the job.
+Downloading and uploading happen on a computer in Turkey, outside the Databricks job.
 
 ## Decisions
 

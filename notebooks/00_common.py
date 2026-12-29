@@ -10,8 +10,8 @@
 # MAGIC | Column | Meaning |
 # MAGIC |---|---|
 # MAGIC | `service_date`, `layer` | one row for each day in `bronze`, `silver` and `gold` |
-# MAGIC | `trips` | trips written for that day |
-# MAGIC | `version` | the Bronze load this layer was built from; empty while the day is not finished |
+# MAGIC | `trips` | trips written for that day; for a day that Bronze held back, the trips in its file |
+# MAGIC | `version` | the start time of the Bronze load this layer was built from; empty while the day is not finished |
 # MAGIC
 # MAGIC A layer is up to date for a day when its `version` is the same as in the layer below.
 # MAGIC
@@ -148,13 +148,44 @@ def replace_days(df, target, day, days, full_reload=False):
 
 # COMMAND ----------
 
-# The test week was counted in the raw files, outside Databricks. Its numbers must never change.
+# The test week was counted in these raw files, outside Databricks. The same files must always give
+# the same numbers. If IETT changes a day and we load it again, the old numbers do not apply.
 TEST_WEEK = [date(2026, 12, 19) + timedelta(days=n) for n in range(7)]
+TEST_WEEK_SHA256 = [
+    "26ce636d9c794ca0588e4a602e106780df6828f0e7b508b397cc773eaa5db80b",
+    "2c57506f0b90742e25e614ecff1f89d38c6fbd6006466dd4b51c4cbf3b527ff9",
+    "98ffd05066f64438428864ca0fc7e5d5bbe0bce5607eac613bbdea9b38750d81",
+    "f11062d417722cd98c89a6738ca2c5b3b5418d188ee8bad1b8eb63e7e435e8ad",
+    "dc049b28daa51e14676f2f4183044364a5c03e36b987802cf6ad9c034355b170",
+    "46fa2add675cea9136f5b58512d87ce60dd4b53c47da018acddcb8bbbfe356a4",
+    "0fba77e5dda99eb5c5b3cf5ad2d3fdd418803521a1b142a6dd86b664b94a95d9",
+]
+
+
+def is_test_week_original():
+    """Are the files of the test week in the landing volume still the ones that were counted?"""
+    files = spark.read.format("binaryFile").load(
+        [f"{LANDING}/trip_archive/service_date={day}/trips.json.gz" for day in TEST_WEEK]
+    )
+    found = [r.sha for r in files.select("path", F.sha2("content", 256).alias("sha")).orderBy("path").collect()]
+    if found != TEST_WEEK_SHA256:
+        print("WARNING: a file of the test week was replaced, so its numbers are NOT checked")
+    return found == TEST_WEEK_SHA256
 
 
 def is_test_week_loaded(plan):
     """The test week is checked again only when one of its days was written in this run."""
-    is_loaded = any(day in plan for day in TEST_WEEK)
-    if not is_loaded:
+    if not any(day in plan for day in TEST_WEEK):
         print("Test week was not written in this run, so it is not checked again")
-    return is_loaded
+        return False
+    return is_test_week_original()
+
+# COMMAND ----------
+
+def newest_pattern_stops():
+    """The stops of every route pattern, from the newest GTFS version that has the pattern."""
+    newest_first = Window.partitionBy("route_pattern_code").orderBy(F.col("snapshot_date").desc())
+    return (
+        spark.table(f"{SCHEMA}.silver_pattern_stop")
+        .withColumn("age", F.rank().over(newest_first)).where("age = 1").drop("age")
+    )

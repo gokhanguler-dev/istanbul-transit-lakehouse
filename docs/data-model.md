@@ -127,22 +127,35 @@ The source gives only the current list, so the history is built by comparing the
 
 ## Loading
 
-- **Before Bronze is written,** each day is checked: required fields, repeated ids, trips of other
-  days, share of real start times, and number of trips. A reloaded day may not lose more than 5%
-  of its trips; a new day may not have less than half of a typical day. If one day fails, nothing
-  is written.
+- **Which days are loaded?** Days that are not in Bronze yet, and days whose file is newer than the
+  last load. `src/sync.py` downloads every day again after 2, 3, 7, 14 and 30 days. If a trip has
+  changed, the new file replaces ours (the old one is kept on the computer) and the day goes
+  through all layers again.
+- **Before Bronze is written,** each day is checked: required fields, trip ids that repeat or are
+  on any other day, trips of other days, share of real start times, and number of trips. A reloaded
+  day may not lose more than 5% of its trips. A day needs at least 65% of the trips that the same
+  weekday has in the weeks around it; the lowest real value in 2026 was 72%, on a holiday.
+- **A day that fails is held back** and the other days are loaded. `sync.py` prints the reason and
+  ends with an error. A day that was loaded before keeps its old data.
 - **Before Silver and Gold are written,** each day must have exactly the trips Bronze has.
 - **`load_log`** has one row for each day and layer, with the Bronze version it was built from. A
   day is processed when its version differs from the layer below. The version is emptied before a
   day is written, in that layer and in the layers above it, and filled in after the last check. So
   a run that stops halfway or fails a check is always repeated.
+- **Reports show only finished days.** While a day is being replaced, or after a failed check, it is
+  not in the report views.
+- **Every GTFS version is kept in Silver.** The bridge uses the newest version that has the pattern.
+  The stops of a pattern are therefore the latest known ones; if a pattern changes its way but keeps
+  its code, older trips are shown with the new stops.
 - **`report_load_status`** shows every calendar day until yesterday as `Loaded`, `Not finished` or
   `No data`.
 
 ## Open questions
 
-- Does IETT change old days afterwards? `src/collector/check_archive_changes.py` downloads a day
-  again and compares it. Seven days were unchanged after a few hours; later checks will follow.
+- How late does IETT change a day? It does change old days a little: of six days that were downloaded
+  again on 29 December 2026, one of 54,869 trips had changed on 21 December and five of 54,961 on
+  25 December (status, rescheduled time or start time). The other four were the same. The ages at
+  which `src/sync.py` compares a day again are our own choice until more results are known.
 - How often do the lists of lines and stops change? Between the first two lists (27 and 28 December
   2026), 49 of 781 lines had a new planned duration, 22 of them also a new length. Of about 15,000
   stops, three left the list, one was new and five changed. More lists will show if this is typical.

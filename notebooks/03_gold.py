@@ -304,7 +304,7 @@ def last_version(table, key, code):
 
 
 pattern_stops = (
-    spark.table(f"{SILVER}_pattern_stop")
+    newest_pattern_stops()
     .join(last_version("dim_stop_history", "stop_key", "stop_code"), "stop_code", "left")
     .select(
         key_of("route_pattern_code").alias("pattern_key"),
@@ -458,7 +458,7 @@ if read_fact_state() != history_state():
 ROUND_TRIP_METRES = 500
 
 stops_of_pattern = (
-    spark.table(f"{SILVER}_pattern_stop")
+    newest_pattern_stops()
     .join(
         spark.table(f"{GOLD}.dim_stop_history").join(
             last_version("dim_stop_history", "stop_key", "stop_code").select("stop_key"), "stop_key"
@@ -506,6 +506,9 @@ save(dim_route_pattern, "dim_route_pattern")
 
 # MAGIC %md
 # MAGIC ## 4. Report views
+# MAGIC
+# MAGIC The views show only finished days. While a day is loaded again, or after a failed check, it is
+# MAGIC not in the reports; `report_load_status` then says "Not finished".
 # MAGIC
 # MAGIC Both views have the same measures. Only the size of the group is different: a whole day or
 # MAGIC one planned hour. New measures are added once, here; the fact table does not have to change.
@@ -566,9 +569,11 @@ MEASURES = f"""
 """
 
 
-def create_report(name, group_columns):
-    spark.sql(f"""
-    CREATE OR REPLACE VIEW {GOLD}.{name} AS
+FINISHED = f"JOIN {LOAD_LOG} l ON l.service_date = d.full_date AND l.layer = 'gold' AND l.version IS NOT NULL"
+
+
+def report_query(group_columns, only_finished=True):
+    return f"""
     WITH trip AS (
         SELECT d.full_date AS service_date,
                coalesce(c.route_name, r.route_name) AS route_name,  -- the name on that day
@@ -581,20 +586,22 @@ def create_report(name, group_columns):
                f.start_delay_seconds IS NOT NULL AND NOT f.has_doubtful_start AS is_measured
         FROM {GOLD}.fact_trip f
         JOIN {GOLD}.dim_date  d ON d.date_key  = f.service_date_key
+        {FINISHED if only_finished else ""}
         JOIN {GOLD}.dim_route_history r ON r.route_key = f.route_key
         LEFT JOIN {GOLD}.dim_route_change c ON c.route_code = f.route_code AND f.route_key = -1
     )
     SELECT {group_columns}, {MEASURES}
     FROM trip
     GROUP BY {group_columns}
-    """)
+    """
 
 
-create_report("report_route_daily", "service_date, route_code, route_name, route_note, direction")
-create_report(
-    "report_route_hourly",
-    "service_date, route_code, route_name, route_note, direction, planned_date, planned_hour",
-)
+REPORTS = {
+    "report_route_daily": "service_date, route_code, route_name, route_note, direction",
+    "report_route_hourly": "service_date, route_code, route_name, route_note, direction, planned_date, planned_hour",
+}
+for name, group_columns in REPORTS.items():
+    spark.sql(f"CREATE OR REPLACE VIEW {GOLD}.{name} AS {report_query(group_columns)}")
 
 # COMMAND ----------
 
@@ -683,6 +690,7 @@ patterns = spark.table(f"{GOLD}.dim_route_pattern")
 assert patterns.count() == patterns.select("pattern_key").distinct().count(), "dim_route_pattern: repeated key"
 bridge = spark.table(f"{GOLD}.bridge_pattern_stop")
 assert bridge.join(patterns, "pattern_key", "left_anti").count() == 0, "a pattern stop has no pattern"
+assert bridge.count() == bridge.select("pattern_key", "stop_sequence").distinct().count(), "bridge_pattern_stop: repeated stop"
 without_stop = bridge.where("stop_key = -1").select("stop_code").distinct().count()
 if without_stop:
     print(f"WARNING: {without_stop} stops of the patterns are not in our stop lists")
@@ -696,23 +704,24 @@ if is_test_week_loaded(plan):
     assert week.where("vehicle_key = -1").count() == 3780, "unexpected number of missing vehicles"
 
     # Both reports must give the test week totals calculated from the raw files, outside Databricks.
+    # These days are not finished yet, so the queries of the views are used without that filter.
     expected = {
         "planned_trips": 358531, "measured_trips": 329819, "late_trips": 34297,
         "early_trips": 13098, "rescheduled_trips": 43005, "cancelled_trips": 14099,
     }
-    for view in ["report_route_daily", "report_route_hourly"]:
-        report = spark.table(f"{GOLD}.{view}").where("service_date BETWEEN '2026-12-19' AND '2026-12-25'")
+    for view, group_columns in REPORTS.items():
+        report = spark.sql(report_query(group_columns, only_finished=False)).where("service_date BETWEEN '2026-12-19' AND '2026-12-25'")
         totals = report.agg(*[F.sum(c).alias(c) for c in expected]).first().asDict()
         assert totals == expected, f"{view}: {totals}"
         assert report.where("NOT has_enough_data AND late_percent IS NOT NULL").count() == 0
         print(view, totals)
 
     row = (
-        spark.table(f"{GOLD}.report_route_daily")
+        spark.sql(report_query(REPORTS["report_route_daily"], only_finished=False))
         .where("service_date = '2026-12-25' AND route_code = '146T' AND direction = 'D'")
         .first()
     )
     assert (row["planned_trips"], row["measured_trips"], row["late_trips"]) == (71, 69, 34)
 
-write_log("gold", plan)     # only now the days count as finished
+write_log("gold", plan)     # only now the days count as finished, and the reports show them
 print("All checks passed")

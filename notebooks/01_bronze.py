@@ -68,19 +68,26 @@ def load_bronze(folder, columns, table):
 # MAGIC %md
 # MAGIC ## 2. Trip archive
 # MAGIC
-# MAGIC Only days that are not in the table yet are loaded. Each day is replaced as a whole, so the
-# MAGIC notebook can run again without making duplicates. To load a day again, add it to `RELOAD_DAYS`.
+# MAGIC A day is loaded if it is not in the table yet, or if its file is newer than the last load. So a
+# MAGIC day that IETT changed afterwards is loaded again by itself, also in Silver and Gold. Each day is
+# MAGIC replaced as a whole, so the notebook can run again without making duplicates. `RELOAD_DAYS`
+# MAGIC forces a day to be loaded again.
 # MAGIC
 # MAGIC The table is clustered by day, not partitioned: one day is only about 1.5 MB, and thousands
 # MAGIC of tiny partitions would make queries slower.
 # MAGIC
-# MAGIC Each day is checked **before** it is written. If one day looks wrong, nothing is written:
+# MAGIC Each day is checked **before** it is written:
 # MAGIC
 # MAGIC - every trip has an id, line, route, status and planned time, and belongs to the day of its folder
-# MAGIC - no trip id comes twice, or already exists on another day in the week before or after
+# MAGIC - no trip id comes twice, or already exists on any other day
 # MAGIC - at least half of the trips have a real start time (normally about 93%)
 # MAGIC - a reloaded day may not lose more than 5% of its trips
-# MAGIC - a new day may not have less than half of a typical day (a Sunday has about 70%)
+# MAGIC - a day has at least 65% of the trips of the same weekday in the four weeks before and after it.
+# MAGIC   In 2026 the lowest real value was 72%, on a holiday with the Sunday timetable
+# MAGIC
+# MAGIC A day that looks wrong is **held back**: it is not written, the other days are. The reason is
+# MAGIC printed, `report_load_status` shows the day as "Not finished", and the next run tries it again.
+# MAGIC A day that is already in the table keeps its old data.
 # MAGIC
 # MAGIC The limits are our own assumption. If a small day is real, add it to `ACCEPT_SMALL_DAYS`.
 
@@ -98,11 +105,20 @@ TRIP_COLUMNS = """
 TRIPS = f"{SCHEMA}.bronze_trip_archive"
 ARCHIVE = f"{LANDING}/trip_archive"
 
-available = {f.name.strip("/").split("=")[1] for f in dbutils.fs.ls(ARCHIVE)}
-loaded = {str(day) for day in read_log("bronze")}
-days = sorted((available - loaded) | (available & set(RELOAD_DAYS)))
+# The time is taken before the files are read: a file that arrives during the load is newer.
+version = datetime.now(timezone.utc)
+files = spark.read.format("binaryFile").load(ARCHIVE)       # only the names and times are read here
+file_times = {
+    str(r.service_date): datetime.fromtimestamp(r.millis / 1000, timezone.utc)
+    for r in files.groupBy("service_date").agg(F.max(F.unix_millis("modificationTime")).alias("millis")).collect()
+}
+loaded = {str(day): datetime.fromisoformat(loaded_at) for day, (_, loaded_at) in read_log("bronze").items()}
+new_days = set(file_times) - set(loaded)
+changed_days = {day for day in loaded if day in file_times and file_times[day] > loaded[day]}
+days = sorted(new_days | changed_days | (set(file_times) & set(RELOAD_DAYS)))
 table_exists = spark.catalog.tableExists(TRIPS)
-print("In the landing area:", len(available), "days. To load now:", days or "nothing")
+print("In the landing area:", len(file_times), "days. New:", sorted(new_days) or "nothing")
+print("Changed since the last load:", sorted(changed_days) or "nothing")
 
 # COMMAND ----------
 
@@ -114,8 +130,18 @@ REQUIRED = [
 REAL_START = r"try_cast(regexp_extract(DTBASLAMAZAMANI, '(-?[0-9]+)', 1) AS BIGINT) >= 1262304000000"
 
 
+MIN_SHARE_OF_WEEKDAY = 0.65
+
+
+def usual_size(day, sizes):
+    """Median trips of the same weekday in the four weeks before and after; None if we know too few."""
+    near = [sizes.get(day + timedelta(weeks=n)) for n in range(-4, 5) if n]
+    near = [trips for trips in near if trips]
+    return median(near) if len(near) >= 3 else None
+
+
 def check_new_days(new_trips, days):
-    """Return {day: trips}; raise an error if any day looks wrong."""
+    """Return the good days {day: trips}, the days to hold back {day: [problems]}, and all {day: trips}."""
     incomplete = " OR ".join(f"{c} IS NULL OR trim({c}) = ''" for c in REQUIRED)
     found = {
         str(r.service_date): r
@@ -127,52 +153,56 @@ def check_new_days(new_trips, days):
             F.expr(f"count_if({REAL_START})").alias("with_start"),
         ).collect()
     }
-    before, on_other_days = {}, 0
-    if table_exists:
-        table = spark.table(TRIPS)
-        is_reloaded = F.col("service_date").isin([datetime.fromisoformat(d).date() for d in days])
-        before = {
-            str(r.service_date): r["count"]
-            for r in table.where(is_reloaded).groupBy("service_date").count().collect()
-        }
-        first = datetime.fromisoformat(days[0]).date() - timedelta(days=7)
-        last = datetime.fromisoformat(days[-1]).date() + timedelta(days=7)
-        on_other_days = (
-            table.where(F.col("service_date").between(first, last) & ~is_reloaded)
-            .join(new_trips.select("NGOREVID"), "NGOREVID", "left_semi")
-            .count()
-        )
-    known_sizes = [trips for trips, _ in read_log("bronze").values()]
-    typical = median(known_sizes) if known_sizes else 0
+    # Trip ids that are also on another day: in this load, or anywhere in the table.
+    ids = new_trips.select("NGOREVID", "service_date").distinct()
+    everywhere = ids if not table_exists else ids.union(
+        spark.table(TRIPS).select("NGOREVID", "service_date").join(ids.select("NGOREVID"), "NGOREVID", "left_semi")
+    )
+    on_two_days = everywhere.groupBy("NGOREVID").agg(F.countDistinct("service_date").alias("n")).where("n > 1")
+    repeated = {
+        str(r.service_date): r["count"]
+        for r in ids.join(on_two_days, "NGOREVID", "left_semi").groupBy("service_date").count().collect()
+    }
 
-    problems = [f"{on_other_days} trips already exist on another day"] if on_other_days else []
-    if new_trips.select("NGOREVID").distinct().count() != sum(r.trips for r in found.values()):
-        problems.append("the new days have repeated trip ids")
+    before = {str(day): trips for day, (trips, _) in read_log("bronze").items()}
+    sizes = {date.fromisoformat(day): trips for day, trips in before.items()}
+    sizes.update({date.fromisoformat(day): r.trips for day, r in found.items()})
+    typical = median(sizes.values()) if sizes else 0
+
+    good, held_back = {}, {}
     for day in days:
         r = found.get(day)
         if r is None:
-            problems.append(f"{day}: the file has no trips")
+            held_back[day] = ["the file has no trips"]
             continue
+        problems = []
         if r.unique_trips != r.trips:
-            problems.append(f"{day}: {r.trips - r.unique_trips} repeated trip ids")
+            problems.append(f"{r.trips - r.unique_trips} repeated trip ids")
+        if repeated.get(day):
+            problems.append(f"{repeated[day]} trips are also on another day")
         if r.incomplete:
-            problems.append(f"{day}: {r.incomplete} trips without a required value")
+            problems.append(f"{r.incomplete} trips without a required value")
         if r.wrong_day:
-            problems.append(f"{day}: {r.wrong_day} trips of another day")
+            problems.append(f"{r.wrong_day} trips of another day")
         if r.with_start < 0.5 * r.trips:
-            problems.append(f"{day}: only {r.with_start} of {r.trips} trips have a start time")
+            problems.append(f"only {r.with_start} of {r.trips} trips have a start time")
         if day not in ACCEPT_SMALL_DAYS:
+            usual = usual_size(date.fromisoformat(day), sizes)
             if r.trips < 0.95 * before.get(day, 0):
-                problems.append(f"{day}: {r.trips} trips, but the table already has {before[day]}")
-            elif r.trips < 0.5 * typical:
-                problems.append(f"{day}: only {r.trips} trips, a typical day has {typical:.0f}")
-    if problems:
-        raise ValueError("NOTHING WAS WRITTEN. " + "; ".join(problems))
-    return {day: found[day].trips for day in days}
+                problems.append(f"{r.trips} trips, but the table already has {before[day]}")
+            elif usual and r.trips < MIN_SHARE_OF_WEEKDAY * usual:
+                problems.append(f"only {r.trips} trips, this weekday usually has {usual:.0f}")
+            elif not usual and r.trips < 0.5 * typical:
+                problems.append(f"only {r.trips} trips, a typical day has {typical:.0f}")
+        if problems:
+            held_back[day] = problems
+        else:
+            good[day] = r.trips
+    return good, held_back, {day: r.trips for day, r in found.items()}
 
 # COMMAND ----------
 
-trips_per_day = {}
+trips_per_day, held_back = {}, {}
 if days:
     new_trips = (
         spark.read
@@ -185,12 +215,20 @@ if days:
         .withColumn("source_file", F.col("_metadata.file_path"))
         .withColumn("ingested_at", F.current_timestamp())
     )
-    trips_per_day = check_new_days(new_trips, days)
-    start_load("bronze", days)
+    trips_per_day, held_back, trips_in_file = check_new_days(new_trips, days)
+    for day, problems in held_back.items():
+        print(f"HELD BACK, NOT WRITTEN. {day}: " + "; ".join(problems))
+    # A new day that is held back gets a row without a version, so the status report shows it.
+    write_log("bronze", {
+        date.fromisoformat(day): (trips_in_file.get(day, 0), None) for day in held_back if day not in loaded
+    })
 
-    writer = new_trips.write.mode("overwrite")
+if trips_per_day:
+    good_days = [date.fromisoformat(day) for day in trips_per_day]
+    start_load("bronze", good_days)
+    writer = new_trips.where(F.col("service_date").isin(good_days)).write.mode("overwrite")
     if table_exists:
-        day_list = ", ".join(f"DATE'{day}'" for day in days)
+        day_list = ", ".join(f"DATE'{day}'" for day in good_days)
         writer = writer.option("replaceWhere", f"service_date IN ({day_list})")
     writer.saveAsTable(TRIPS)
     spark.sql(f"ALTER TABLE {TRIPS} CLUSTER BY (service_date)")
@@ -198,13 +236,11 @@ if days:
     # The new days were checked before they were written. Now count what is in the table.
     in_table = {
         str(r.service_date): r["count"]
-        for r in spark.table(TRIPS).where(F.col("service_date").isin([date.fromisoformat(d) for d in days]))
+        for r in spark.table(TRIPS).where(F.col("service_date").isin(good_days))
         .groupBy("service_date").count().collect()
     }
     assert in_table == trips_per_day, f"written {in_table}, expected {trips_per_day}"
-
-    version = datetime.now(timezone.utc).isoformat()
-    write_log("bronze", {datetime.fromisoformat(d).date(): (n, version) for d, n in trips_per_day.items()})
+    write_log("bronze", {date.fromisoformat(d): (n, version.isoformat()) for d, n in trips_per_day.items()})
 
 missing = missing_days()
 if missing:
@@ -312,7 +348,7 @@ for folder in sorted(f.name.strip("/") for f in dbutils.fs.ls(f"{LANDING}/gtfs")
 # MAGIC %md
 # MAGIC ## 5. Checks
 # MAGIC These numbers belong to the test week and to the lists of 27 December. They were counted in
-# MAGIC the raw files before the upload and must never change.
+# MAGIC the raw files before the upload. The same files must always give the same numbers.
 
 # COMMAND ----------
 
@@ -337,8 +373,9 @@ for table, rows in expected.items():
 
 expected_trips = dict(zip(TEST_WEEK, [45160, 39212, 54869, 54821, 54507, 55001, 54961]))
 in_log = read_log("bronze")
-for day, rows in expected_trips.items():
-    assert in_log[day][0] == rows, f"{day}: expected {rows}, found {in_log[day][0]}"
+if is_test_week_original():
+    for day, rows in expected_trips.items():
+        assert in_log[day][0] == rows, f"{day}: expected {rows}, found {in_log[day][0]}"
 print("All checks passed")
 
 # COMMAND ----------
@@ -354,3 +391,12 @@ print("All checks passed")
 # MAGIC FROM workspace.istanbul_transit.bronze_trip_archive
 # MAGIC WHERE SHATKODU = '500T' AND SKAPINUMARA = 'C-386' AND service_date = '2026-12-25'
 # MAGIC ORDER BY DTPLANLANANBASLANGICZAMANI
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC The last cell tells `src/sync.py` which days were held back. It is empty if all days were loaded.
+
+# COMMAND ----------
+
+dbutils.notebook.exit("; ".join(f"{day}: {', '.join(problems)}" for day, problems in held_back.items()))
