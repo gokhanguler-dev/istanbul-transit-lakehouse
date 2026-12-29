@@ -12,7 +12,8 @@
 # MAGIC | `silver_route` | one bus line, as last seen |
 # MAGIC | `silver_stop_snapshot` | one stop in one downloaded list |
 # MAGIC | `silver_stop` | one stop, as last seen |
-# MAGIC | `silver_route_stop` | one stop of a route and direction, in order |
+# MAGIC | `silver_route_stop` | one stop of a route and direction, in order (three sample lines) |
+# MAGIC | `silver_pattern_stop` | one stop of a route pattern, in order |
 
 # COMMAND ----------
 
@@ -203,7 +204,78 @@ save(route_stops, "route_stop")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 4. Checks
+# MAGIC ## 4. Stops of each route pattern
+# MAGIC
+# MAGIC GTFS repeats the stops for every trip. All trips of a pattern have the same stops, so one copy
+# MAGIC is enough: 6.2 million rows become 129,072. If a new version breaks this rule, nothing is written.
+# MAGIC
+# MAGIC Three things are fixed here:
+# MAGIC
+# MAGIC 1. Turkish letters in the route codes are broken in the source (`Ãœ` instead of `Ü`).
+# MAGIC 2. GTFS has its own stop numbers. They are replaced by the public stop code.
+# MAGIC 3. In 9 patterns the order has a gap or the same number twice. The stops are numbered again from 1.
+# MAGIC
+# MAGIC The code is written as in the trip archive, with S for Ş, so it fits `silver_trip`. The
+# MAGIC coordinates in the GTFS file are damaged; the ones from the stop list are used instead.
+
+# COMMAND ----------
+
+BROKEN_LETTERS = {
+    "Ã‡": "Ç", "Ãœ": "Ü", "Ã–": "Ö", "Ä°": "İ", "Ã‚": "Â", "Å\x9e": "Ş", "Ä\x9e": "Ğ",
+}
+
+
+def repair_letters(column):
+    result = F.col(column)
+    for broken, letter in BROKEN_LETTERS.items():
+        result = F.replace(result, F.lit(broken), F.lit(letter))
+    return result
+
+
+def gtfs(name, day):
+    return spark.table(f"{BRONZE}_gtfs_{name}").where(F.col("snapshot_date") == day)
+
+
+gtfs_day = spark.table(f"{BRONZE}_gtfs_stop_time").agg(F.max("snapshot_date")).first()[0]
+PATTERN_STOPS = f"{SILVER}_pattern_stop"
+if (
+    not FULL_RELOAD
+    and spark.catalog.tableExists(PATTERN_STOPS)
+    and spark.table(PATTERN_STOPS).where(F.col("snapshot_date") == gtfs_day).limit(1).count()
+):
+    print("pattern_stop: no new GTFS version")
+else:
+    pattern_of_trip = (
+        gtfs("trip", gtfs_day)
+        .join(gtfs("route", gtfs_day).where("route_id IS NOT NULL AND route_code IS NOT NULL"), "route_id")
+        .select("trip_id", F.translate(repair_letters("route_code"), "Ş", "S").alias("route_pattern_code"))
+    )
+    code_of_stop = gtfs("stop", gtfs_day).select("stop_id", F.col("stop_code").cast("bigint").alias("stop_code"))
+    trips_of_pattern = pattern_of_trip.groupBy("route_pattern_code").agg(F.count("*").alias("trips"))
+    in_order = Window.partitionBy("route_pattern_code").orderBy("source_sequence", "stop_id")
+    pattern_stops = (
+        gtfs("stop_time", gtfs_day)
+        .withColumnRenamed("stop_sequence", "source_sequence")
+        .join(F.broadcast(pattern_of_trip), "trip_id")
+        .groupBy("route_pattern_code", "source_sequence", "stop_id")
+        .agg(F.count("*").alias("trips_with_stop"))
+        .join(F.broadcast(trips_of_pattern), "route_pattern_code")
+        .join(F.broadcast(code_of_stop), "stop_id", "left")
+        .withColumn("stop_sequence", F.row_number().over(in_order))
+        .withColumn("snapshot_date", F.lit(gtfs_day))
+    )
+    wrong = pattern_stops.where("trips_with_stop <> trips OR stop_code IS NULL").count()
+    if wrong:
+        raise ValueError(f"NOTHING WAS WRITTEN. {wrong} pattern stops are not the same in all trips or have no code")
+    save(
+        pattern_stops.select("route_pattern_code", "stop_sequence", "stop_code", "snapshot_date"),
+        "pattern_stop",
+    )
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 5. Checks
 # MAGIC The expected numbers of the test week (19-25 December 2026) were calculated from the raw
 # MAGIC files, outside Databricks.
 
@@ -244,13 +316,25 @@ unmatched = (
 )
 assert unmatched == 0, f"{unmatched} route stops have no stop record"
 
+# Two sources, one answer? The live service gives the stops of the main pattern (D0) of the sample lines.
+columns = ["route_pattern_code", "stop_sequence", "stop_code"]
+main_pattern = F.concat_ws("_", F.translate("route_code", "Ş", "S"), "direction", F.lit("D0"))
+from_service = spark.table(f"{SILVER}_route_stop").withColumn("route_pattern_code", main_pattern).select(columns)
+different = from_service.join(spark.table(PATTERN_STOPS), columns, "left_anti").count()
+print("Stops of the sample lines that are different in GTFS:", different)
+
+if gtfs_day == date(2026, 3, 17):       # counted in the raw files, outside Databricks
+    table = spark.table(PATTERN_STOPS)
+    found = (table.select("route_pattern_code").distinct().count(), table.count())
+    assert found == (2876, 129072), f"pattern stops: found {found}"
+
 write_log("silver", plan)     # only now the days count as finished
 print("All checks passed")
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 5. Bus C-386 again, now readable
+# MAGIC ## 6. Bus C-386 again, now readable
 
 # COMMAND ----------
 

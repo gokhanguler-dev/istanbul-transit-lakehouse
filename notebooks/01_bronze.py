@@ -11,6 +11,10 @@
 # MAGIC | `bronze_line` | one bus line |
 # MAGIC | `bronze_stop` | one stop |
 # MAGIC | `bronze_line_stop` | one stop of a line, in order (three sample lines) |
+# MAGIC | `bronze_gtfs_route` | one route pattern: a line, a direction and a variant |
+# MAGIC | `bronze_gtfs_trip` | one planned trip of a pattern |
+# MAGIC | `bronze_gtfs_stop` | one stop, with its number inside the GTFS files and its public code |
+# MAGIC | `bronze_gtfs_stop_time` | one stop of one planned trip, in order |
 
 # COMMAND ----------
 
@@ -245,7 +249,68 @@ load_bronze(
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 4. Checks
+# MAGIC ## 4. Route patterns (GTFS)
+# MAGIC
+# MAGIC A line does not always take the same way. Line 97 runs nine patterns on a working day. The GTFS
+# MAGIC files give the stops of every pattern.
+# MAGIC
+# MAGIC The source changes them rarely and `stop_times` has 6 million rows, so a version is loaded only once.
+
+# COMMAND ----------
+
+GTFS_FILES = {
+    "bronze_gtfs_route": ("routes.csv", ";", """
+        route_id STRING, agency_id STRING, route_short_name STRING, route_long_name STRING,
+        route_type STRING, route_desc STRING, route_code STRING
+    """),
+    "bronze_gtfs_trip": ("trips.csv", ";", """
+        trip_id BIGINT, route_id STRING, service_id STRING, trip_headsign STRING, direction_id STRING
+    """),
+    # Every line of stops.csv ends with one more separator, which makes an empty last column.
+    "bronze_gtfs_stop": ("stops.csv", ";", """
+        stop_id BIGINT, stop_code STRING, stop_name STRING, stop_desc STRING,
+        stop_lat STRING, stop_lon STRING, location_type STRING, empty_column STRING
+    """),
+    "bronze_gtfs_stop_time": ("stop_times.csv.gz", ",", """
+        trip_id BIGINT, stop_id BIGINT, stop_sequence INT,
+        arrival_time STRING, departure_time STRING, timepoint INT
+    """),
+}
+
+
+def load_gtfs(table, file_name, separator, columns, day):
+    """Load one file of one GTFS version, if the table does not have that version yet."""
+    target = f"{SCHEMA}.{table}"
+    table_exists = spark.catalog.tableExists(target)
+    if table_exists and spark.table(target).where(F.col("snapshot_date") == day).limit(1).count():
+        print(table, day, "already loaded")
+        return
+    raw = (
+        spark.read
+        .schema(columns)
+        .option("header", True)
+        .option("sep", separator)
+        .option("mode", "FAILFAST")
+        .csv(f"{LANDING}/gtfs/date={day}/{file_name}")
+        .withColumn("snapshot_date", F.to_date(F.lit(day)))
+        .withColumn("source_file", F.col("_metadata.file_path"))
+        .withColumn("ingested_at", F.current_timestamp())
+    )
+    writer = raw.write.mode("overwrite")
+    if table_exists:
+        writer = writer.option("replaceWhere", f"snapshot_date = DATE'{day}'")
+    writer.saveAsTable(target)
+    print(table, day, spark.table(target).where(F.col("snapshot_date") == day).count(), "rows")
+
+
+for folder in sorted(f.name.strip("/") for f in dbutils.fs.ls(f"{LANDING}/gtfs")):
+    for table, (file_name, separator, columns) in GTFS_FILES.items():
+        load_gtfs(table, file_name, separator, columns, folder.split("=")[1])
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## 5. Checks
 # MAGIC These numbers belong to the test week and to the lists of 27 December. They were counted in
 # MAGIC the raw files before the upload and must never change.
 
@@ -260,6 +325,16 @@ for table, rows in expected.items():
     found = spark.table(f"{SCHEMA}.{table}").where("snapshot_date = '2026-12-27'").count()
     assert found == rows, f"{table}: expected {rows}, found {found}"
 
+expected = {
+    "bronze_gtfs_route": 9279,
+    "bronze_gtfs_trip": 135625,
+    "bronze_gtfs_stop": 15390,
+    "bronze_gtfs_stop_time": 6155692,
+}
+for table, rows in expected.items():
+    found = spark.table(f"{SCHEMA}.{table}").where("snapshot_date = '2026-03-17'").count()
+    assert found == rows, f"{table}: expected {rows}, found {found}"
+
 expected_trips = dict(zip(TEST_WEEK, [45160, 39212, 54869, 54821, 54507, 55001, 54961]))
 in_log = read_log("bronze")
 for day, rows in expected_trips.items():
@@ -269,7 +344,7 @@ print("All checks passed")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 5. First look: bus C-386 on line 500T
+# MAGIC ## 6. First look: bus C-386 on line 500T
 
 # COMMAND ----------
 

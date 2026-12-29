@@ -32,7 +32,7 @@ LANDING = "dbfs:/Volumes/workspace/istanbul_transit/landing"
 JOB_NAME = "istanbul_transit_daily"
 ISTANBUL = timezone(timedelta(hours=3))  # no daylight saving time since 2016
 
-FOLDERS = {"trip_archive": "service_date=*", "line": "date=*", "stop": "date=*"}
+FOLDERS = {"trip_archive": "service_date=*", "line": "date=*", "stop": "date=*", "gtfs": "date=*"}
 LOOK_BACK_DAYS = 31  # older days are only uploaded if their folder is missing
 PARALLEL = 6
 POLL_SECONDS = 10
@@ -80,7 +80,7 @@ def files_to_check(raw: Path, today: date) -> list[Path]:
         uploaded = list_folder(name)
         for folder in sorted((raw / name).glob(pattern)):
             if folder.name not in uploaded or (today - day_of(folder)).days <= LOOK_BACK_DAYS:
-                files += [path for path in sorted(folder.iterdir()) if re.search(r"\.json(\.gz)?$", path.name)]
+                files += [path for path in sorted(folder.iterdir()) if re.search(r"\.(json|csv)(\.gz)?$", path.name)]
     return files
 
 

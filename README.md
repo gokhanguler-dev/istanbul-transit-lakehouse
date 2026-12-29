@@ -89,12 +89,13 @@ Python 3.10 or newer and a Databricks workspace with Unity Catalog are needed.
 python3 -m unittest discover -s tests
 python3 src/collector/trip_archive.py 2026-12-19 2026-12-25
 python3 src/collector/line_stop_lists.py
+python3 src/collector/route_patterns.py
 ```
 
 1. Import the notebooks into one workspace folder. They use the schema
    `workspace.istanbul_transit`; change it in `00_common.py` and in the `%sql` cells if needed.
 2. Run `00_common` once. It creates the schema and the volume `landing`.
-3. Upload the content of `data/raw/trip_archive`, `line`, `stop` and `line_stop` to folders with
+3. Upload the content of `data/raw/trip_archive`, `line`, `stop`, `line_stop` and `gtfs` to folders with
    the same names in the volume. `line_stop` (the stop order of three sample lines) has no
    download script yet; it comes from `DurakDetay_GYY`, see the
    [data model](docs/data-model.md#sources).

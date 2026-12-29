@@ -15,7 +15,8 @@
 # MAGIC | `dim_trip_status` | one status code |
 # MAGIC | `dim_stop_history` | one version of one stop (SCD2) |
 # MAGIC | `dim_stop` (view) | one stop as it is now |
-# MAGIC | `bridge_route_stop` | one stop of a route and direction, in order |
+# MAGIC | `dim_route_pattern` | one route pattern: a line, a direction and a variant |
+# MAGIC | `bridge_pattern_stop` | one stop of a route pattern, in order |
 # MAGIC | `report_route_daily` (view) | one route and direction on one day |
 # MAGIC | `report_route_hourly` (view) | one route and direction in one planned hour |
 # MAGIC | `report_load_status` (view) | one calendar day: is it loaded in every layer? |
@@ -284,7 +285,11 @@ save(dim_route_change, "dim_route_change")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## 2. Stops of each route
+# MAGIC ## 2. Route patterns and their stops
+# MAGIC
+# MAGIC A pattern has many stops and a stop has many patterns, so a bridge table connects them.
+# MAGIC `dim_route_pattern` is built after the fact table, because it also holds the patterns that only
+# MAGIC the trips know.
 
 # COMMAND ----------
 
@@ -298,17 +303,17 @@ def last_version(table, key, code):
     )
 
 
-bridge_route_stop = (
-    spark.table(f"{SILVER}_route_stop")
-    .join(last_version("dim_route_history", "route_key", "route_code"), "route_code", "left")
+pattern_stops = (
+    spark.table(f"{SILVER}_pattern_stop")
     .join(last_version("dim_stop_history", "stop_key", "stop_code"), "stop_code", "left")
     .select(
-        F.coalesce("route_key", F.lit(-1)).alias("route_key"),
+        key_of("route_pattern_code").alias("pattern_key"),
+        "stop_sequence",
         F.coalesce("stop_key", F.lit(-1)).alias("stop_key"),
-        "direction", "stop_sequence",
+        "stop_code",                    # stays readable if the stop is in no list
     )
 )
-save(bridge_route_stop, "bridge_route_stop")
+save(pattern_stops, "bridge_pattern_stop")
 
 # COMMAND ----------
 
@@ -434,6 +439,68 @@ start_load("gold", list(plan))
 replace_days(fact_trip, f"{GOLD}.fact_trip", "service_date_key", days, FULL_RELOAD)
 if read_fact_state() != history_state():
     spark.sql(f"ALTER TABLE {GOLD}.fact_trip SET TBLPROPERTIES ('transit.route_history_state' = '{history_state()}')")
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ### Route patterns
+# MAGIC
+# MAGIC One row for every pattern in the trips or in GTFS; join it to the fact table on
+# MAGIC `route_pattern_code`. `has_stops` is false for patterns that are newer than the GTFS files, and
+# MAGIC for trips that run only a part of a pattern, such as `97_G_D7817( 59 - 85 )`.
+# MAGIC
+# MAGIC `is_round_trip` means that the first and the last stop are less than 500 metres apart. The limit
+# MAGIC is our own assumption. Such a trip counts as one direction (G) in the source, but it goes there
+# MAGIC and back.
+
+# COMMAND ----------
+
+ROUND_TRIP_METRES = 500
+
+stops_of_pattern = (
+    spark.table(f"{SILVER}_pattern_stop")
+    .join(
+        spark.table(f"{GOLD}.dim_stop_history").join(
+            last_version("dim_stop_history", "stop_key", "stop_code").select("stop_key"), "stop_key"
+        ).select("stop_code", "stop_name", "longitude", "latitude"),
+        "stop_code", "left",
+    )
+    .withColumn("stop", F.struct("stop_name", F.radians("longitude").alias("x"), F.radians("latitude").alias("y")))
+    .groupBy("route_pattern_code")
+    .agg(
+        F.count("*").alias("stop_count"),
+        F.min_by("stop", "stop_sequence").alias("first_stop"),
+        F.max_by("stop", "stop_sequence").alias("last_stop"),
+    )
+)
+route_of_archive_code = spark.table(f"{GOLD}.dim_route_history").where("route_key <> -1").select(
+    F.translate("route_code", "Ş", "S").alias("archive_code"), "route_code"
+).distinct()
+
+dim_route_pattern = (
+    spark.table(f"{GOLD}.fact_trip").select("route_pattern_code")
+    .union(stops_of_pattern.select("route_pattern_code"))
+    .where("route_pattern_code IS NOT NULL").distinct()
+    .join(stops_of_pattern, "route_pattern_code", "left")
+    .withColumn("archive_code", F.regexp_extract("route_pattern_code", r"^(.*)_[DG]_D", 1))
+    .join(F.broadcast(route_of_archive_code), "archive_code", "left")
+    .select(
+        key_of("route_pattern_code").alias("pattern_key"),
+        "route_pattern_code",
+        F.coalesce("route_code", F.nullif("archive_code", F.lit(""))).alias("route_code"),
+        F.nullif(F.regexp_extract("route_pattern_code", r"_([DG])_D", 1), F.lit("")).alias("direction"),
+        F.col("first_stop.stop_name").alias("first_stop_name"),
+        F.col("last_stop.stop_name").alias("last_stop_name"),
+        F.coalesce("stop_count", F.lit(0)).alias("stop_count"),
+        F.col("stop_count").isNotNull().alias("has_stops"),
+        F.expr(f"""
+            6371000 * sqrt(pow(last_stop.y - first_stop.y, 2)
+                           + pow((last_stop.x - first_stop.x) * cos(first_stop.y), 2))
+            < {ROUND_TRIP_METRES}
+        """).alias("is_round_trip"),
+    )
+)
+save(dim_route_pattern, "dim_route_pattern")
 
 # COMMAND ----------
 
@@ -612,8 +679,15 @@ if days:
     if not_exact:
         print(f"WARNING: {not_exact} trips ran on a day when their line was not in the list")
 
-bridge = spark.table(f"{GOLD}.bridge_route_stop")
-assert bridge.where("route_key = -1 OR stop_key = -1").count() == 0, "a route stop has no line or stop"
+patterns = spark.table(f"{GOLD}.dim_route_pattern")
+assert patterns.count() == patterns.select("pattern_key").distinct().count(), "dim_route_pattern: repeated key"
+bridge = spark.table(f"{GOLD}.bridge_pattern_stop")
+assert bridge.join(patterns, "pattern_key", "left_anti").count() == 0, "a pattern stop has no pattern"
+without_stop = bridge.where("stop_key = -1").select("stop_code").distinct().count()
+if without_stop:
+    print(f"WARNING: {without_stop} stops of the patterns are not in our stop lists")
+covered = fact.join(F.broadcast(patterns.where("has_stops")), "route_pattern_code", "left_semi").count()
+print(f"Trips with a known stop order: {100 * covered / fact.count():.1f}%")
 
 if is_test_week_loaded(plan):
     week = fact.where("service_date_key BETWEEN 20261219 AND 20261225")

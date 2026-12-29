@@ -18,6 +18,11 @@ All services are SOAP services under `https://api.ibb.gov.tr/iett/` and need no 
 | `DurakDetay_GYY` | Order of the stops of one line | Only the current state |
 | `GetFiloAracKonum_json` | Vehicle positions (planned; number plates are never stored) | None |
 
+The stops of every route pattern come from the
+[IETT GTFS data](https://data.ibb.gov.tr/dataset/8540e256-6df5-4719-85bc-e64e91508ede) of the open
+data portal, version of 17 March 2026. It covers about 96% of the trips of 2026; patterns that
+started later are missing. It has planned times only for the first and the last stop of a trip.
+
 The data covers IETT buses, private public buses and the metrobus. Metro, Marmaray and ferries
 are not included.
 
@@ -29,8 +34,9 @@ erDiagram
   dim_vehicle ||--o{ fact_trip : vehicle_key
   dim_date ||--o{ fact_trip : service_date_key
   dim_trip_status ||--o{ fact_trip : status_key
-  dim_route_history ||--o{ bridge_route_stop : route_key
-  dim_stop_history ||--o{ bridge_route_stop : stop_key
+  dim_route_pattern ||--o{ fact_trip : route_pattern_code
+  dim_route_pattern ||--o{ bridge_pattern_stop : pattern_key
+  dim_stop_history ||--o{ bridge_pattern_stop : stop_key
 ```
 
 | Table | One row is |
@@ -41,7 +47,8 @@ erDiagram
 | `dim_route_change` | one line that ended before our first list, and its replacement if there is one |
 | `dim_vehicle` | one bus, by its door number |
 | `dim_date`, `dim_trip_status` | one day, one status code |
-| `bridge_route_stop` | one stop of a line and direction, in order (three sample lines) |
+| `dim_route_pattern` | one route pattern: a line, a direction and a variant, with its first and last stop |
+| `bridge_pattern_stop` | one stop of a route pattern, in order |
 
 Dimensions that a fact table uses have a row with key `-1` for "unknown", so no trip is lost in a
 join.
