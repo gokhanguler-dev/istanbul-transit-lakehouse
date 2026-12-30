@@ -10,7 +10,8 @@
    written after the upload.
 3. Runs the Databricks job once and waits for it, but only if a file is newer
    than the last successful run. Bronze holds back a day that looks incomplete;
-   the command then loads the other days and ends with an error.
+   the command then loads the other days and ends with an error. It does so every
+   time, also when there is nothing new, until the day is loaded.
 
 Every step skips what is already done, so the command is safe to run again, also
 after it was stopped halfway. It does not change the schedule of the job. It
@@ -202,13 +203,18 @@ def needs_run(run: dict | None, newest_file: datetime | None) -> bool:
     return newest_file is not None and newest_file > started
 
 
-def held_back(run: dict) -> str:
-    """What Bronze says about days that it did not load; empty if there are none."""
-    for task in run.get("tasks", []):
-        if task["task_key"] == "bronze":
-            output = json.loads(cli("jobs", "get-run-output", str(task["run_id"]), "-o", "json"))
-            return output.get("notebook_output", {}).get("result") or ""
-    return ""
+def held_back(run_id: int | str) -> str:
+    """What Bronze said in this run about days that it did not load; empty if there are none.
+
+    Every run tries all waiting days again, so the last run knows all of them.
+    """
+    run = json.loads(cli("jobs", "get-run", str(run_id), "-o", "json"))  # list-runs does not give the tasks
+    attempts = [task for task in run.get("tasks", []) if task["task_key"] == "bronze"]
+    if not attempts:
+        raise CliError(f"run {run_id} has no task with the name bronze")
+    newest = max(attempts, key=lambda task: task.get("attempt_number", 0))  # a repaired run has more than one
+    output = json.loads(cli("jobs", "get-run-output", str(newest["run_id"]), "-o", "json"))
+    return output.get("notebook_output", {}).get("result") or ""
 
 
 def run_job(job_id: int) -> tuple[bool, str]:
@@ -234,7 +240,7 @@ def run_job(job_id: int) -> tuple[bool, str]:
                 print(f"  {task['task_key']}: {result}, {seconds} seconds", flush=True)
         if not is_active(run):
             is_ok = run["state"].get("result_state") == "SUCCESS"
-            return is_ok, held_back(run) if is_ok else ""
+            return is_ok, held_back(run_id) if is_ok else ""
     raise CliError(f"run {run_id} is still not finished; look at it in Databricks")
 
 
@@ -290,6 +296,7 @@ def main() -> None:
     is_ok, problem = True, ""
     if not upload and not needs_run(run, newest_file):
         print("Nothing new since the last successful run")
+        problem = held_back(run["run_id"]) if run else ""
     elif args.dry_run:
         print("The job would run")
     else:
@@ -302,7 +309,7 @@ def main() -> None:
     if failed:
         raise SystemExit(f"Not downloaded completely: {', '.join(failed)}. Run the same command again later.")
     if problem:
-        raise SystemExit("Some days were held back. They are tried again when the job runs next.")
+        raise SystemExit("Some days are held back. They are tried again when the job runs next.")
     print("Nothing was changed" if args.dry_run else "Everything is up to date")
 
 

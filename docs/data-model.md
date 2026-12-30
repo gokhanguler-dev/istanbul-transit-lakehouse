@@ -136,7 +136,8 @@ The source gives only the current list, so the history is built by comparing the
   day may not lose more than 5% of its trips. A day needs at least 65% of the trips that the same
   weekday has in the weeks around it; the lowest real value in 2026 was 72%, on a holiday.
 - **A day that fails is held back** and the other days are loaded. `sync.py` prints the reason and
-  ends with an error. A day that was loaded before keeps its old data.
+  ends with an error, every time until the day is loaded. A day that was loaded before keeps its old
+  data.
 - **Before Silver and Gold are written,** each day must have exactly the trips Bronze has.
 - **`load_log`** has one row for each day and layer, with the Bronze version it was built from. A
   day is processed when its version differs from the layer below. The version is emptied before a
@@ -148,7 +149,8 @@ The source gives only the current list, so the history is built by comparing the
   The stops of a pattern are therefore the latest known ones; if a pattern changes its way but keeps
   its code, older trips are shown with the new stops.
 - **`report_load_status`** shows every calendar day until yesterday as `Loaded`, `Not finished` or
-  `No data`.
+  `No data`. `Loaded, new file held back` means that the old data is still shown, because the newest
+  file of that day failed a check.
 
 ## Open questions
 

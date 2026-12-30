@@ -613,9 +613,11 @@ for name, group_columns in REPORTS.items():
 spark.sql(f"""
 CREATE OR REPLACE VIEW {GOLD}.report_load_status AS
 WITH calendar AS (
+    -- Until yesterday in Istanbul (always UTC+3). Counted from the seconds since 1970, because a view
+    -- mixes the time zone of the session that made it with the one of the session that reads it.
     SELECT explode(sequence(min(service_date), greatest(max(service_date), date_sub(
-               to_date(convert_timezone('Europe/Istanbul', current_timestamp()::timestamp_ntz)), 1))
-           )) AS service_date                                  -- until yesterday
+               date_from_unix_date(int(floor((unix_seconds(current_timestamp()) + 3 * 3600) / 86400))), 1))
+           )) AS service_date
     FROM {LOAD_LOG} WHERE layer = 'bronze'
 ),
 layers AS (
@@ -625,13 +627,15 @@ layers AS (
            max(trips)   FILTER (WHERE layer = 'gold')   AS gold_trips,
            max(version) FILTER (WHERE layer = 'bronze') AS bronze_version,
            max(version) FILTER (WHERE layer = 'silver') AS silver_version,
-           max(version) FILTER (WHERE layer = 'gold')   AS gold_version
+           max(version) FILTER (WHERE layer = 'gold')   AS gold_version,
+           count_if(layer = 'held_back') > 0            AS is_held_back
     FROM {LOAD_LOG}
     GROUP BY service_date
 )
 SELECT c.service_date, bronze_trips, silver_trips, gold_trips,
        CASE WHEN bronze_trips IS NULL THEN 'No data'
-            WHEN bronze_version = silver_version AND bronze_version = gold_version THEN 'Loaded'
+            WHEN bronze_version = silver_version AND bronze_version = gold_version
+                THEN if(is_held_back, 'Loaded, new file held back', 'Loaded')
             ELSE 'Not finished' END AS status
 FROM calendar c
 LEFT JOIN layers l ON l.service_date = c.service_date

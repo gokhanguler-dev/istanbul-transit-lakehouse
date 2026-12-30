@@ -13,6 +13,8 @@
 # MAGIC | `trips` | trips written for that day; for a day that Bronze held back, the trips in its file |
 # MAGIC | `version` | the start time of the Bronze load this layer was built from; empty while the day is not finished |
 # MAGIC
+# MAGIC A row with the layer `held_back` is a day whose newest file Bronze did not accept in its last run.
+# MAGIC
 # MAGIC A layer is up to date for a day when its `version` is the same as in the layer below.
 # MAGIC
 # MAGIC 1. `start_load` empties the version of the days, in this layer and in the layers above it.

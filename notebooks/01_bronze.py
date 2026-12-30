@@ -86,7 +86,7 @@ def load_bronze(folder, columns, table):
 # MAGIC   In 2026 the lowest real value was 72%, on a holiday with the Sunday timetable
 # MAGIC
 # MAGIC A day that looks wrong is **held back**: it is not written, the other days are. The reason is
-# MAGIC printed, `report_load_status` shows the day as "Not finished", and the next run tries it again.
+# MAGIC printed, `report_load_status` shows the day, and the next run tries it again.
 # MAGIC A day that is already in the table keeps its old data.
 # MAGIC
 # MAGIC The limits are our own assumption. If a small day is real, add it to `ACCEPT_SMALL_DAYS`.
@@ -202,7 +202,7 @@ def check_new_days(new_trips, days):
 
 # COMMAND ----------
 
-trips_per_day, held_back = {}, {}
+trips_per_day, held_back, trips_in_file = {}, {}, {}
 if days:
     new_trips = (
         spark.read
@@ -222,6 +222,10 @@ if days:
     write_log("bronze", {
         date.fromisoformat(day): (trips_in_file.get(day, 0), None) for day in held_back if day not in loaded
     })
+
+# Every run tries all waiting days again, so the list of the last run replaces the one before.
+spark.sql(f"DELETE FROM {LOAD_LOG} WHERE layer = 'held_back'")
+write_log("held_back", {date.fromisoformat(day): (trips_in_file.get(day, 0), None) for day in held_back})
 
 if trips_per_day:
     good_days = [date.fromisoformat(day) for day in trips_per_day]
