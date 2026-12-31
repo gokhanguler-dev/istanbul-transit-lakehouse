@@ -5,7 +5,7 @@
 
 1. Downloads today's lists of lines and stops and the trips of the missing days
    until yesterday (Istanbul date). Days we already have are downloaded again 2, 3,
-   7, 14 and 30 days later; if IETT changed a day, the new copy replaces ours.
+   7, 14, 30, 45 and 60 days later; if IETT changed a day, the new copy replaces ours.
 2. Uploads the files that are not in the landing volume, have another size, or were
    written after the upload.
 3. Runs the Databricks job once and waits for it, but only if a file is newer
@@ -41,7 +41,7 @@ FOLDERS = {"trip_archive": "service_date=*", "line": "date=*", "stop": "date=*",
 UPLOADED = PROJECT / "data" / "sync" / "uploaded.json"  # files we have seen in the landing volume
 CHECK_RESULTS = PROJECT / "data" / "archive_check" / "results.csv"
 LOOK_BACK_DAYS = 31  # files of older days are not looked up again once they are in UPLOADED
-RECHECK_AFTER_DAYS = (2, 3, 7, 14, 30)  # our own choice, until we know how late IETT changes a day
+RECHECK_AFTER_DAYS = (2, 3, 7, 14, 30, 45, 60)  # our own choice; one trip changed after more than 25 days
 MAX_RANGE_DAYS = 31  # the limit of trip_archive.py
 PARALLEL = 6
 POLL_SECONDS = 10
@@ -83,8 +83,7 @@ def days_to_recheck(last_seen: dict[date, date], today: date) -> list[date]:
     """Days that reached one of the ages in RECHECK_AFTER_DAYS since we last downloaded them."""
     return [
         day for day, seen in sorted(last_seen.items())
-        if (today - day).days <= LOOK_BACK_DAYS
-        and any(seen < day + timedelta(days=age) <= today for age in RECHECK_AFTER_DAYS)
+        if any(seen < day + timedelta(days=age) <= today for age in RECHECK_AFTER_DAYS)
     ]
 
 

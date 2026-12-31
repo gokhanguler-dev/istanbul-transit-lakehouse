@@ -128,7 +128,7 @@ The source gives only the current list, so the history is built by comparing the
 ## Loading
 
 - **Which days are loaded?** Days that are not in Bronze yet, and days whose file is newer than the
-  last load. `src/sync.py` downloads every day again after 2, 3, 7, 14 and 30 days. If a trip has
+  last load. `src/sync.py` downloads every day again after 2, 3, 7, 14, 30, 45 and 60 days. If a trip has
   changed, the new file replaces ours (the old one is kept on the computer) and the day goes
   through all layers again.
 - **Before Bronze is written,** each day is checked: required fields, trip ids that repeat or are

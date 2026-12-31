@@ -56,7 +56,7 @@ returns every year.
 
 - **Checks before writing.** A day that looks incomplete is held back and the other days are loaded,
   so a bad download cannot replace good data.
-- **Changes at the source.** Every day is downloaded again a few times in the following month. If
+- **Changes at the source.** Every day is downloaded again a few times in the following two months. If
   IETT changed it, the day is loaded again in all layers.
 - **Incremental and repeatable.** A load log records which days each layer has finished. Running
   the job again changes nothing. A run that stopped halfway or failed a check is repeated; this

@@ -18,7 +18,8 @@ START = datetime(2026, 12, 29, 9, 0, tzinfo=timezone.utc)
 
 
 def run(life="TERMINATED", result="SUCCESS"):
-    return {"state": {"life_cycle_state": life, "result_state": result}, "start_time": START.timestamp() * 1000}
+    return {"state": {"life_cycle_state": life, "result_state": result}, "start_time": START.timestamp() * 1000,
+            "run_id": 7}
 
 
 def entry(size, modified="2026-12-29T11:00:00+03:00"):
@@ -55,13 +56,16 @@ class SyncTest(unittest.TestCase):
     def test_days_are_compared_again_at_fixed_ages(self):
         day = date(2026, 12, 20)
         due = [
-            (today - day).days for today in (day + timedelta(days=n) for n in range(1, 45))
+            (today - day).days for today in (day + timedelta(days=n) for n in range(1, 90))
             if sync.days_to_recheck({day: today - timedelta(days=1)}, today)
         ]
-        self.assertEqual(due, [2, 3, 7, 14, 30])
+        self.assertEqual(due, [2, 3, 7, 14, 30, 45, 60])
         # A computer that was off catches up, but only once a day.
         self.assertEqual(sync.days_to_recheck({day: date(2026, 12, 21)}, TODAY), [day])
         self.assertEqual(sync.days_to_recheck({day: TODAY}, TODAY), [])
+        # Also when the last age passed while it was off; an older day is then left alone.
+        self.assertEqual(sync.days_to_recheck({day: TODAY}, day + timedelta(days=75)), [day])
+        self.assertEqual(sync.days_to_recheck({day: day + timedelta(days=60)}, day + timedelta(days=75)), [])
 
     def test_last_download_is_the_newest_of_file_and_check(self):
         self.add("trip_archive/service_date=2026-12-20/trips.json.gz")
@@ -122,13 +126,20 @@ class SyncTest(unittest.TestCase):
             sync.remember_uploaded([done], self.raw)
             self.assertIn(done, sync.files_to_check(self.raw, TODAY, sync.read_uploaded()))
 
-    def test_held_back_days_come_from_bronze(self):
-        run_of_job = {"tasks": [{"task_key": "gold", "run_id": 3}, {"task_key": "bronze", "run_id": 1}]}
-        with mock.patch.object(sync, "cli", return_value=json.dumps({"notebook_output": {"result": "x"}})) as cli:
-            self.assertEqual(sync.held_back(run_of_job), "x")
-        self.assertEqual(cli.call_args.args[2], "1")
-        with mock.patch.object(sync, "cli", return_value=json.dumps({"notebook_output": {}})):
-            self.assertEqual(sync.held_back(run_of_job), "")
+    def test_held_back_days_come_from_the_last_bronze_attempt(self):
+        bronze = {"task_key": "bronze", "run_id": 1}
+        answers = {
+            "7": {"tasks": [{"task_key": "gold", "run_id": 3}, bronze, {**bronze, "run_id": 5, "attempt_number": 1}]},
+            "8": {"tasks": [bronze]},
+            "9": {"tasks": []},
+            "5": {"notebook_output": {"result": "x"}},
+            "1": {"notebook_output": {}},
+        }
+        with mock.patch.object(sync, "cli", lambda *arguments: json.dumps(answers[arguments[2]])):
+            self.assertEqual(sync.held_back(7), "x")
+            self.assertEqual(sync.held_back(8), "")
+            with self.assertRaises(sync.CliError):
+                sync.held_back(9)
 
     def test_only_a_missing_folder_counts_as_empty(self):
         with mock.patch.object(sync, "cli", side_effect=sync.CliError("Error: no such directory: /x")):
@@ -137,7 +148,7 @@ class SyncTest(unittest.TestCase):
             with self.assertRaises(sync.CliError):
                 sync.list_folder("x")
 
-    def start(self, *arguments, failed=(), upload=(), last=None, job_ok=True, problem=""):
+    def start(self, *arguments, failed=(), upload=(), last=None, job_ok=True, problem="", waiting=""):
         last = last or run()
         with (
             mock.patch.object(sys, "argv", ["sync.py", *arguments]),
@@ -149,6 +160,7 @@ class SyncTest(unittest.TestCase):
             mock.patch.object(sync, "compare", return_value=(list(upload), None)),
             mock.patch.object(sync, "UPLOADED", self.raw / "uploaded.json"),
             mock.patch.object(sync, "upload_file") as upload_file,
+            mock.patch.object(sync, "held_back", return_value=waiting),
             mock.patch.object(sync, "run_job", return_value=(job_ok, problem)) as run_job,
             contextlib.redirect_stdout(io.StringIO()),
         ):
@@ -162,6 +174,8 @@ class SyncTest(unittest.TestCase):
     def test_whole_command(self):
         new = self.add("line/date=2026-12-29/a.json.gz")
         self.assertEqual(self.start(), (0, 0, False))
+        # A day that still waits is reported again, also when there is nothing new.
+        self.assertEqual(self.start(waiting="2026-12-28: only 5 trips"), (0, 0, True))
         self.assertEqual(self.start(upload=[new]), (1, 1, False))
         self.assertEqual(self.start("--dry-run", upload=[new]), (0, 0, False))
         self.assertEqual(self.start(upload=[new], job_ok=False), (1, 1, True))
