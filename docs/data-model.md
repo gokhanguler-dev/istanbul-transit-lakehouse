@@ -20,7 +20,7 @@ All services are SOAP services under `https://api.ibb.gov.tr/iett/` and need no 
 
 The stops of every route pattern come from the
 [IETT GTFS data](https://data.ibb.gov.tr/dataset/8540e256-6df5-4719-85bc-e64e91508ede) of the open
-data portal, version of 17 March 2026. It covers about 96% of the trips of 2026; patterns that
+data portal, version of 17 March 2026. It covers about 95% of the trips of 2025 and 96% of those of 2026; patterns that
 started later are missing. It has planned times only for the first and the last stop of a trip.
 
 The data covers IETT buses, private public buses and the metrobus. Metro, Marmaray and ferries
@@ -90,17 +90,17 @@ and doubtful values are our own assumptions.
 
 The meaning of code `I` is an assumption too, because IETT does not explain the codes. What speaks
 for "cancelled": 99% of these trips have no departure time, and the share is highest in the evening
-peak. From 1 January to 25 December 2026 it was 4.3% of the planned trips.
+peak. It was 5.2% of the planned trips in 2025 and 4.3% in 2026.
 
 ## What we found in the data
 
 | Finding | What we do |
 |---|---|
-| The archive writes the letter Ş as S (`130S` for `130Ş`) | The right code comes from the list of lines: 296,803 trips in the 359 loaded days |
-| About 8% of the trips have no usable departure time, more often in the evening | Shown as coverage, never counted as punctual |
+| The archive writes the letter Ş as S (`130S` for `130Ş`) | The right code comes from the list of lines: 609,457 trips in the 729 loaded days |
+| About 9.5% of the trips have no usable departure time, more often in the evening | Shown as coverage, never counted as punctual |
 | The first plan and the rescheduled time can differ | Both are kept; delay is measured against the first plan |
-| 43 codes (174,732 trips, 1.0%) are in no list. 17 of them (126,354 trips) ended in the change of August 2026: 11 lines were withdrawn and 6 were replaced by `SM15`-`SM19` | They keep their own code. The 17 get their name and a note from `dim_route_change`, which is written by hand from news reports; the others have the name "Unknown" |
-| Status code `A` is rare (559 trips) | Its meaning is not known |
+| 79 codes (635,012 trips, 1.7%) are in no list. 17 of them (366,853 trips) ended in the change of August 2026: 11 lines were withdrawn and 6 were replaced by `SM15`-`SM19` | They keep their own code. The 17 get their name and a note from `dim_route_change`, which is written by hand from news reports; the others have the name "Unknown" |
+| Status code `A` is rare (1,310 trips) | Its meaning is not known |
 
 ## History of lines and stops (SCD2)
 
@@ -134,7 +134,7 @@ The source gives only the current list, so the history is built by comparing the
 - **Before Bronze is written,** each day is checked: required fields, trip ids that repeat or are
   on any other day, trips of other days, share of real start times, and number of trips. A reloaded
   day may not lose more than 5% of its trips. A day needs at least 65% of the trips that the same
-  weekday has in the weeks around it; the lowest real value in 2026 was 72%, on a holiday.
+  weekday has in the weeks around it; the lowest real value in 2025 and 2026 was 72%, on a holiday.
 - **A day that fails is held back** and the other days are loaded. `sync.py` prints the reason and
   ends with an error, every time until the day is loaded. A day that was loaded before keeps its old
   data.
